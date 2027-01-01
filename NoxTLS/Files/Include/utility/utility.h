@@ -6,22 +6,18 @@
 *
 * This file is part of the NoxTLS Library.
 *
-* This program is free software: you can redistribute it and/or modify
-* it under the terms of the GNU General Public License as published by
-* the Free Software Foundation, either version 2 of the License, or
-* (at your option) any later version.
-*
-* Alternatively, this file may be used under the terms of a
-* commercial license from Argenox Technologies LLC.
+* Licensed under the GNU General Public License v2.0 or later,
+* or alternatively under a commercial license from
+* Argenox Technologies LLC.
 *
 * See the LICENSE file in the project root for full details.
 * CONTACT: info@argenox.com
-* 
+*
 *
 * File:    noxtls_utility.h
-* Summary: NOXTLS Utility Definitions
+* Summary: NoxTLS Utility Definitions
 *
-*/
+*****************************************************************************/
 
 /**
  * @defgroup noxtls_utility Utility
@@ -30,8 +26,8 @@
  */
 /** @{ */
 
-#ifndef _NOXTLS_UTILITY_H
-#define _NOXTLS_UTILITY_H
+#ifndef NOXTLS_UTILITY_H
+#define NOXTLS_UTILITY_H
 
 #include <stdint.h>
 
@@ -39,13 +35,19 @@
 extern "C" {
 #endif
 
-extern int noxtls_load_file(const char * filename, uint8_t ** buffer);
-extern int noxtls_load_text_file(const char * filename, uint8_t ** buffer);
-extern int noxtls_write_text_file(const char * filename, const uint8_t * buffer, uint32_t len);
-extern int noxtls_write_file(const char * filename, const uint8_t * buffer, uint32_t len);
+/** @note On success, *buffer is allocated with noxtls_malloc; free with noxtls_free. */
+extern int noxtls_load_file(const uint8_t * filename, uint8_t ** buffer);
+/** @note On success, *buffer is allocated with noxtls_malloc; free with noxtls_free. */
+extern int noxtls_load_text_file(const uint8_t * filename, uint8_t ** buffer);
+/** @note The write functions return the number of bytes written, or -1 when the file
+ *  cannot be opened or a write, flush or close fails; the file may then be incomplete. */
+extern int noxtls_write_text_file(const uint8_t * filename, const uint8_t * buffer, uint32_t len);
+extern int noxtls_write_file(const uint8_t * filename, const uint8_t * buffer, uint32_t len);
 
 #ifdef __cplusplus
 }
 #endif
+
+/** @} */
 
 #endif

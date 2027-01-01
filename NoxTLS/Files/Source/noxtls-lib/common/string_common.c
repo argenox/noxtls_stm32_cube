@@ -6,32 +6,29 @@
 *
 * This file is part of the NoxTLS Library.
 *
-* This program is free software: you can redistribute it and/or modify
-* it under the terms of the GNU General Public License as published by
-* the Free Software Foundation, either version 2 of the License, or
-* (at your option) any later version.
-*
-* Alternatively, this file may be used under the terms of a
-* commercial license from Argenox Technologies LLC.
+* Licensed under the GNU General Public License v2.0 or later,
+* or alternatively under a commercial license from
+* Argenox Technologies LLC.
 *
 * See the LICENSE file in the project root for full details.
 * CONTACT: info@argenox.com
-* 
+*
 *
 * File:    string_common.c
 * Summary: Common String helper functions
 *
-*/
+*****************************************************************************/
 
 /** @addtogroup noxtls_common */
 
 #include <stdint.h>
-#include <stdio.h>
 #include <stdlib.h>
+#include <errno.h>
 #include <string.h>
 #include <limits.h>
 #include "string_common.h"
 #include "noxtls_debug_printf.h"
+#include "noxtls_ct.h"
 
 #ifdef __cplusplus
 extern "C"
@@ -49,42 +46,65 @@ extern "C"
  * @param[out] out_buf   Buffer to receive the converted bytes.
  * @param[in]  out_length Maximum number of bytes that out_buf can hold.
  *
- * @note out_length must be at least (strlen(string) / 2) to avoid truncation.
+ * @note out_length must be at least (noxtls_u8_strlen(string) / 2) to avoid truncation.
  *
  * @return On success, the number of bytes written. On error: -1 if string or
- *         out_buf is NULL, -2 if out_buf is too small.
+ *         out_buf is NULL, -2 if out_buf is too small, -3 if the length is odd,
+ *         -5 if any character is not a hex digit (nothing is written then).
  */
-int noxtls_hex_string_to_bytes(const char * string, uint8_t * out_buf, size_t out_length)
+/* Public helper; arm DB may omit other TU callers. */
+static uint8_t noxtls_hex_nibble(uint8_t c)
 {
-    size_t i = 0;
-    size_t j = 0;
+    if((c >= (uint8_t)'0') && (c <= (uint8_t)'9')) {
+        return (uint8_t)(c - (uint8_t)'0');
+    }
+    if((c >= (uint8_t)'a') && (c <= (uint8_t)'f')) {
+        return (uint8_t)(10U + (uint8_t)(c - (uint8_t)'a'));
+    }
+    if((c >= (uint8_t)'A') && (c <= (uint8_t)'F')) {
+        return (uint8_t)(10U + (uint8_t)(c - (uint8_t)'A'));
+    }
+    return 0xFFU;
+}
+
+int noxtls_hex_string_to_bytes(const uint8_t * string, uint8_t * out_buf, size_t out_length)
+{
+    size_t i = 0U;
+    size_t j = 0U;
     size_t str_len;
-    char val[HEX_PAIR_BUFFER_LEN];
 
-    if(string == NULL)
+    if(string == NULL) {
         return -1;
+    }
 
-    if(out_buf == NULL)
+    if(out_buf == NULL) {
         return -1;
+    }
 
-    str_len = strlen(string);
-    if((str_len & 1u) != 0u) {
+    str_len = noxtls_u8_strlen(string);
+    if((str_len & 1U) != 0U) {
         return -3;
     }
 
     /* Require buffer large enough for(string length / 2) bytes */
-    if(out_length < (str_len >> 1u))
-    {
+    if(out_length < (str_len >> 1U)) {
         return -2;
     }
 
+    /* Reject any non-hex character before writing output, so a malformed key
+     * or IV can never decode to (partly) zero bytes. */
+    for(i = 0U; i < str_len; i += 1U) {
+        if(noxtls_hex_nibble(string[i]) > 0x0FU) {
+            return -5;
+        }
+    }
+
     /* Parse two hex chars at a time into one byte */
-    for(i = 0; i < str_len; i += HEX_STRING_STRIDE)
-    {
-        val[0] = string[i];
-        val[1] = string[i + 1];
-        val[2] = 0;
-        out_buf[j++] = (uint8_t)strtoul(val, NULL, HEX_RADIX);
+    for(i = 0U; i < str_len; i += (size_t)HEX_STRING_STRIDE) {
+        uint8_t hi = noxtls_hex_nibble(string[i]);
+        uint8_t lo = noxtls_hex_nibble(string[i + 1U]);
+        out_buf[j] = (uint8_t)((hi << 4) | lo);
+        j += 1U;
     }
 
     if(j > (size_t)INT_MAX) {
@@ -94,22 +114,22 @@ int noxtls_hex_string_to_bytes(const char * string, uint8_t * out_buf, size_t ou
 }
 
 /**
- * @brief Wrapper around @ref noxtls_hex_string_to_bytes with output length `strlen(string) / 2`.
+ * @brief Wrapper around @ref noxtls_hex_string_to_bytes with output length `noxtls_u8_strlen(string) / 2`.
  * @param[in] string Hex string (even length, no separators).
  * @param[out] output Buffer sized for half the string length in bytes.
  * @return Same error codes as @ref noxtls_hex_string_to_bytes; -1 if @p string or @p output is NULL.
  */
-int noxtls_process_string_to_bytes(const char *string, uint8_t *output)
+int noxtls_process_string_to_bytes(const uint8_t *string, uint8_t *output)
 {
     size_t str_len;
     size_t out_len;
 
-    if(string == NULL || output == NULL) {
+    if((string == NULL) || (output == NULL)) {
         return -1;
     }
 
-    str_len = strlen(string);
-    out_len = str_len >> 1u;
+    str_len = (uint32_t)noxtls_u8_strlen(string);
+    out_len = (uint32_t)str_len >> 1U;
     return noxtls_hex_string_to_bytes(string, output, out_len);
 }
 
@@ -124,16 +144,16 @@ int noxtls_process_string_to_bytes(const char *string, uint8_t *output)
  */
 void noxtls_print_data(const uint8_t * data, size_t len)
 {
-    size_t i = 0;
+    size_t i = 0U;
 
-    if(data == NULL || len == 0)
+    if((data == NULL) || (len == 0U)) {
         return;
-
-    for(i = 0; i < len; i++)
-    {
-        noxtls_debug_printf("%X", data[i]);
     }
-    noxtls_debug_printf("\n");
+
+    for(i = 0U; i < len; i += 1U) {
+        (void)noxtls_debug_printf((const uint8_t *)"%X", data[i]);
+    }
+    (void)noxtls_debug_printf((const uint8_t *)"\n");
 }
 
     

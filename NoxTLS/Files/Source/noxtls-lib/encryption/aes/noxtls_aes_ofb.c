@@ -6,26 +6,23 @@
 *
 * This file is part of the NoxTLS Library.
 *
-* This program is free software: you can redistribute it and/or modify
-* it under the terms of the GNU General Public License as published by
-* the Free Software Foundation, either version 2 of the License, or
-* (at your option) any later version.
-*
-* Alternatively, this file may be used under the terms of a
-* commercial license from Argenox Technologies LLC.
+* Licensed under the GNU General Public License v2.0 or later,
+* or alternatively under a commercial license from
+* Argenox Technologies LLC.
 *
 * See the LICENSE file in the project root for full details.
 * CONTACT: info@argenox.com
-* 
+*
 *
 * File:    noxtls_aes_ofb.c
 * Summary: AES Output Feedback (OFB) Mode Implementation
 *
-*/
+*****************************************************************************/
 
 /** @addtogroup noxtls_encryption */
 
 #include <stdint.h>
+#include "common/noxtls_ct.h"
 #include <string.h>
 #include "noxtls_aes.h"
 #include "noxtls_aes_internal.h"
@@ -48,48 +45,66 @@
  * @param type is the AES variant, 128, 192, 256
  * @return NOXTLS_RETURN_SUCCESS on success, NOXTLS_RETURN_* on failure
  */
-/* NOLINTBEGIN(bugprone-easily-swappable-parameters) */
+/* Block-indexed OFB walk; extents follow caller data_len / AES block size. */
 noxtls_return_t noxtls_aes_encrypt_ofb(const uint8_t* key,
                     const uint8_t* data,
                     uint32_t data_len,
                     const uint8_t * iv,
                     uint8_t* output,
                     noxtls_aes_type_t type)
-/* NOLINTEND(bugprone-easily-swappable-parameters) */
 {
-    uint32_t cur_block = 0;
+    if ((key == NULL) || (data == NULL) || (output == NULL)) {
+        return NOXTLS_RETURN_NULL;
+    }
+
+    uint32_t cur_block = 0U;
     uint8_t keystream[NOXTLS_AES_BLOCK_LENGTH];
-    uint8_t feedback_block[NOXTLS_AES_BLOCK_LENGTH];
-    
+    uint8_t feedback_block[NOXTLS_AES_BLOCK_LENGTH] = {0};
+    const uint32_t block_sz = (uint32_t)NOXTLS_AES_BLOCK_LENGTH;
+
     /* OFB Mode requires IV */
-    if(iv == NULL) {
+    if (iv == NULL) {
         return NOXTLS_RETURN_INVALID_PARAM;
     }
-    
-    for(cur_block = 0; cur_block < data_len; cur_block += NOXTLS_AES_BLOCK_LENGTH)
+
+    /* Expand the key once for the whole buffer (wiped on every exit). */
+    if (data_len == 0U) {
+        return NOXTLS_RETURN_SUCCESS;
+    }
+    noxtls_aes_context_t actx;
     {
-        uint32_t block_len = (data_len - cur_block < NOXTLS_AES_BLOCK_LENGTH) ?
-                             (data_len - cur_block) : NOXTLS_AES_BLOCK_LENGTH;
-        
-        if(cur_block == 0) {
-            /* Encrypt IV for first block */
-            noxtls_aes_encrypt_block_internal(key, iv, keystream, type);
-            memcpy(feedback_block, keystream, NOXTLS_AES_BLOCK_LENGTH);
-        }
-        else {
-            /* Encrypt previous keystream */
-            noxtls_aes_encrypt_block_internal(key, feedback_block, keystream, type);
-            memcpy(feedback_block, keystream, NOXTLS_AES_BLOCK_LENGTH);
-        }
-        
-        /* XOR keystream with plaintext */
-        for(uint32_t byte_index = 0; byte_index < block_len; byte_index++) {
-            output[cur_block + byte_index] = data[cur_block + byte_index] ^ keystream[byte_index];
+        noxtls_return_t prep_rc = noxtls_aes_prepare_context(&actx, key, type);
+        if (prep_rc != NOXTLS_RETURN_SUCCESS) {
+            noxtls_secure_zero(&actx, sizeof(actx));
+            noxtls_secure_zero(output, (size_t)data_len);
+            return prep_rc;
         }
     }
 
+    for (cur_block = 0U; cur_block < data_len; cur_block += block_sz) {
+        uint32_t remain = (uint32_t)(data_len - cur_block);
+        uint32_t block_len = (uint32_t)((remain < block_sz) ? remain : block_sz);
+
+        if (cur_block == 0U) {
+            /* Encrypt IV for first block */
+            NOXTLS_AES_CHECK_CTX(noxtls_aes_encrypt_block_ctx_internal(&actx, iv, keystream), &actx, output, data_len);
+            noxtls_copy_u8(feedback_block, sizeof(feedback_block), keystream, (size_t)NOXTLS_AES_BLOCK_LENGTH);
+        } else {
+            /* Encrypt previous keystream */
+            NOXTLS_AES_CHECK_CTX(noxtls_aes_encrypt_block_ctx_internal(&actx, feedback_block, keystream), &actx, output, data_len);
+            noxtls_copy_u8(feedback_block, sizeof(feedback_block), keystream, (size_t)NOXTLS_AES_BLOCK_LENGTH);
+        }
+
+        /* XOR keystream with plaintext */
+        for (uint32_t byte_index = 0U; byte_index < block_len; byte_index += 1U) {
+            output[cur_block + byte_index] = (uint8_t)(data[cur_block + byte_index] ^ keystream[byte_index]);
+        }
+    }
+
+    noxtls_secure_zero(&actx, sizeof(actx));
+    noxtls_secure_zero(keystream, sizeof(keystream));
+    noxtls_secure_zero(feedback_block, sizeof(feedback_block));
     return NOXTLS_RETURN_SUCCESS;
 }
 
 #endif /* NOXTLS_FEATURE_AES_OFB */
-

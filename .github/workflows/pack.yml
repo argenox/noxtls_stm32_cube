@@ -1,5 +1,8 @@
 name: Build NoxTLS Pack
 
+permissions:
+  contents: read
+
 on:
   workflow_dispatch:
   push:
@@ -28,8 +31,161 @@ jobs:
         with:
           submodules: recursive
 
+      - name: Install ARM Cortex-M cross-compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-arm-none-eabi libnewlib-arm-none-eabi
+
       - name: Sync NoxTLS into pack staging
         run: ./scripts/sync-noxtls.sh
 
       - name: Build .pack archive
         run: ./scripts/build-pack.sh
+
+      - name: Compile-test and link all PDSC sources for Cortex-M4
+        run: |
+          python3 - <<'PY'
+          import os
+          import subprocess
+          import sys
+          import tempfile
+          import xml.etree.ElementTree as ET
+          from concurrent.futures import ThreadPoolExecutor, as_completed
+
+          pack_root = os.path.abspath("NoxTLS/Files")
+          pdsc_path = os.path.join(pack_root, "Argenox.NoxTLS.pdsc")
+          tree = ET.parse(pdsc_path)
+          root = tree.getroot()
+
+          releases = root.findall("./releases/release")
+          assert releases, "Missing <release> in PDSC"
+          pdsc_version = (releases[0].get("version") or "").strip()
+          assert pdsc_version, "Empty PDSC version"
+
+          includes = []
+          sources = []
+          missing = []
+          for el in root.iter("file"):
+              cat = el.attrib.get("category")
+              name = el.attrib.get("name", "")
+              full = os.path.join(pack_root, name.rstrip("/"))
+              if not os.path.exists(full):
+                  missing.append(name)
+              if cat == "include":
+                  includes.append(full)
+              elif cat == "sourceC":
+                  sources.append(name)
+
+          if missing:
+              raise SystemExit(f"PDSC references missing paths: {missing[:10]}")
+          assert sources, "No sourceC entries in PDSC"
+          print(f"Validating PDSC v{pdsc_version}: {len(includes)} include dirs, {len(sources)} sourceC files")
+
+          inc_flags = [f"-I{d}" for d in includes]
+          with tempfile.TemporaryDirectory(prefix="stm32_pack_ci_") as tmpdir:
+              def compile_one(rel_src):
+                  src_path = os.path.join(pack_root, rel_src)
+                  obj_path = os.path.join(tmpdir, rel_src.replace("/", "__") + ".o")
+                  cmd = [
+                      "arm-none-eabi-gcc",
+                      "-mcpu=cortex-m4",
+                      "-mthumb",
+                      "-Os",
+                      "-ffunction-sections",
+                      "-fdata-sections",
+                      "-DNOXTLS_CONFIG_BARE_METAL=1",
+                      *inc_flags,
+                      "-c",
+                      src_path,
+                      "-o",
+                      obj_path,
+                  ]
+                  res = subprocess.run(cmd, capture_output=True, text=True)
+                  return rel_src, res.returncode, res.stderr.strip(), obj_path
+
+              failures = []
+              objects = []
+              with ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as ex:
+                  for fut in as_completed([ex.submit(compile_one, s) for s in sources]):
+                      rel_src, rc, err, obj = fut.result()
+                      if rc != 0:
+                          failures.append((rel_src, err))
+                      else:
+                          objects.append(obj)
+
+              print(f"Compiled OK: {len(objects)} / {len(sources)}")
+              if failures:
+                  for rel_src, err in sorted(failures):
+                      print(f"FAIL {rel_src}:\n{err}", file=sys.stderr)
+                  raise SystemExit(f"{len(failures)} sourceC files failed to compile")
+
+              # Verify zero duplicate global symbols across the pack
+              defs = {}
+              for obj in sorted(objects):
+                  out = subprocess.check_output(["arm-none-eabi-nm", "-g", "--defined-only", obj], text=True)
+                  for line in out.splitlines():
+                      parts = line.split()
+                      if len(parts) >= 3 and parts[1] in ("T", "D", "B", "R", "C"):
+                          defs.setdefault(parts[2], []).append(os.path.basename(obj))
+              dups = {k: v for k, v in defs.items() if len(v) > 1}
+              if dups:
+                  for k, v in sorted(dups.items())[:20]:
+                      print(f"DUPLICATE SYMBOL {k}: {v}", file=sys.stderr)
+                  raise SystemExit(f"Found {len(dups)} duplicate global symbols in pack")
+
+              lib_path = os.path.join(tmpdir, "libnoxtls_pack.a")
+              subprocess.check_call(["arm-none-eabi-ar", "rcs", lib_path, *sorted(objects)])
+
+              smoke_c = os.path.join(tmpdir, "smoke_stm32.c")
+              with open(smoke_c, "w", encoding="utf-8") as f:
+                  f.write(f'''
+          #include <stdint.h>
+          #include <string.h>
+          #include "noxtls_version.h"
+          #include "noxtls_sha256.h"
+          #include "noxtls_aes_gcm.h"
+          #include "noxtls_tls_common.h"
+
+          _Static_assert(sizeof(NOXTLS_VERSION_STRING) == sizeof("{pdsc_version}"), "version mismatch");
+
+          int main(void) {{
+              if (strcmp(NOXTLS_VERSION_STRING, "{pdsc_version}") != 0) return 1;
+
+              noxtls_sha_ctx_t sha;
+              uint8_t digest[HASH_SHA256_OUT_LEN];
+              const uint8_t msg[3] = {{'a', 'b', 'c'}};
+              if (noxtls_sha256_init(&sha, NOXTLS_HASH_SHA_256) != NOXTLS_RETURN_SUCCESS) return 2;
+              if (noxtls_sha256_update(&sha, msg, sizeof(msg)) != NOXTLS_RETURN_SUCCESS) return 3;
+              if (noxtls_sha256_finish(&sha, digest) != NOXTLS_RETURN_SUCCESS) return 4;
+
+              uint8_t key[16] = {{0}}, nonce[12] = {{0}}, pt[16] = {{0}}, ct[16] = {{0}}, dec[16] = {{0}}, tag[16] = {{0}};
+              if (noxtls_aes_gcm_encrypt(key, NOXTLS_AES_128_BIT, nonce, NULL, 0, pt, sizeof(pt), ct, tag) != NOXTLS_RETURN_SUCCESS) return 5;
+              if (noxtls_aes_gcm_decrypt(key, NOXTLS_AES_128_BIT, nonce, NULL, 0, ct, sizeof(ct), tag, dec) != NOXTLS_RETURN_SUCCESS) return 6;
+
+              tls_context_t tls;
+              if (noxtls_tls_context_init(&tls, TLS_ROLE_CLIENT, TLS_VERSION_1_3) != NOXTLS_RETURN_SUCCESS) return 7;
+              noxtls_tls_context_free(&tls);
+              return 0;
+          }}
+          ''')
+
+              elf_path = os.path.join(tmpdir, "smoke_stm32.elf")
+              subprocess.check_call([
+                  "arm-none-eabi-gcc",
+                  "-mcpu=cortex-m4",
+                  "-mthumb",
+                  "-Os",
+                  "-ffunction-sections",
+                  "-fdata-sections",
+                  "-Wl,--gc-sections",
+                  "--specs=nosys.specs",
+                  "-DNOXTLS_CONFIG_BARE_METAL=1",
+                  *inc_flags,
+                  smoke_c,
+                  lib_path,
+                  "-o",
+                  elf_path,
+              ])
+              print(subprocess.check_output(["arm-none-eabi-size", elf_path], text=True))
+              print("STM32Cube Cortex-M4 pack compile + link smoke test: PASS")
+          PY

@@ -4,21 +4,33 @@
 * SPDX-License-Identifier: GPL-2.0-or-later OR NoxTLS-Commercial
 *
 *
+* This file is part of the NoxTLS Library.
+*
+* Licensed under the GNU General Public License v2.0 or later,
+* or alternatively under a commercial license from
+* Argenox Technologies LLC.
+*
+* See the LICENSE file in the project root for full details.
+* CONTACT: info@argenox.com
+*
 *
 * File:    noxtls_ed25519.h
-* Summary: Ed25519 digital signatures (RFC 8032)
+* Summary: Ed25519 digital signatures (RFC 8032) Definitions
 *
-*/
+*
+*****************************************************************************/
 
 /** @addtogroup noxtls_pkc */
 /** @{ */
 
-#ifndef _NOXTLS_ED25519_H_
-#define _NOXTLS_ED25519_H_
+#ifndef NOXTLS_ED25519_H_
+#define NOXTLS_ED25519_H_
 
 #include <stdint.h>
 
+#include "noxtls_accel_port.h"
 #include "noxtls_common.h"
+#include "mdigest/sha512/noxtls_sha512.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -73,7 +85,6 @@ extern "C" {
 /** DRBG output length for private seed in bits (32 bytes). */
 #define NOXTLS_ED25519_DRBG_SEED_BITS       256U
 
-
 /* Extended homogeneous point (X, Y, Z, T) with T = X*Y/Z. All 32-byte BE. */
 typedef struct 
 { 
@@ -84,6 +95,54 @@ typedef struct
      
 } ge25519_pt_t;
 
+typedef struct
+{
+    uint8_t public_key[NOXTLS_ED25519_PUBLIC_KEY_SIZE];
+    uint8_t signature[NOXTLS_ED25519_SIGNATURE_SIZE];
+    noxtls_sha512_ctx_t hash_ctx;
+    uint8_t initialized;
+} noxtls_ed25519_verify_stream_ctx_t;
+
+/**
+ * @brief Expanded Ed25519 key material for repeated signing without recomputing A=[s]B.
+ *
+ * Matches the wolfSSL-style cached-pubkey sign path used by the crypto benchmark:
+ * expand the seed once, then sign many messages with the cached scalar and public key.
+ */
+typedef struct
+{
+    uint8_t seed[NOXTLS_ED25519_PRIVATE_KEY_SIZE];       /**< Original 32-byte seed. */
+    uint8_t s[NOXTLS_ED25519_PRIVATE_KEY_SIZE];          /**< Clamped signing scalar (LE). */
+    uint8_t prefix[NOXTLS_ED25519_PRIVATE_KEY_SIZE];     /**< SHA-512(seed)[32..63]. */
+    uint8_t public_key[NOXTLS_ED25519_PUBLIC_KEY_SIZE];  /**< Encoded A = [s]B. */
+    uint8_t ready;                                      /**< Non-zero after successful expand. */
+} noxtls_ed25519_keypair_t;
+
+/**
+ * @brief Expand a 32-byte seed into a reusable keypair context (cached A / s / prefix).
+ *
+ * @param[out] keypair Keypair context to fill.
+ * @param[in] seed 32-byte private seed (RFC 8032).
+ *
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+noxtls_return_t noxtls_ed25519_keypair_from_seed(noxtls_ed25519_keypair_t *keypair,
+                                                 const uint8_t *seed);
+
+/**
+ * @brief Sign with a prepared keypair without recomputing A = [s]B.
+ *
+ * @param[in] keypair Prepared keypair from `noxtls_ed25519_keypair_from_seed`.
+ * @param[in] noxtls_message Message bytes (may be NULL if message_len is 0).
+ * @param[in] message_len Message length in bytes.
+ * @param[out] signature Output 64-byte signature (R || S).
+ *
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+noxtls_return_t noxtls_ed25519_sign_keypair(const noxtls_ed25519_keypair_t *keypair,
+                                           const uint8_t *noxtls_message,
+                                           uint32_t message_len,
+                                           uint8_t *signature);
 
 /**
  * @brief Generate an Ed25519 key pair using the library DRBG.
@@ -91,8 +150,8 @@ typedef struct
  * @param public_key Output 32-byte public key encoding.
  * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
-noxtls_return_t noxtls_ed25519_generate_key(uint8_t private_key[NOXTLS_ED25519_PRIVATE_KEY_SIZE],
-                                            uint8_t public_key[NOXTLS_ED25519_PUBLIC_KEY_SIZE]);
+noxtls_return_t noxtls_ed25519_generate_key(uint8_t *private_key,
+                                            uint8_t *public_key);
 
 /**
  * @brief Derive the public key from a 32-byte private seed (RFC 8032).
@@ -100,8 +159,8 @@ noxtls_return_t noxtls_ed25519_generate_key(uint8_t private_key[NOXTLS_ED25519_P
  * @param public_key Output 32-byte public key encoding.
  * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
-noxtls_return_t noxtls_ed25519_public_key(const uint8_t private_key[NOXTLS_ED25519_PRIVATE_KEY_SIZE],
-                                          uint8_t public_key[NOXTLS_ED25519_PUBLIC_KEY_SIZE]);
+noxtls_return_t noxtls_ed25519_public_key(const uint8_t *private_key,
+                                          uint8_t *public_key);
 
 /**
  * @brief Sign a noxtls_message with Ed25519 (PureEdDSA, RFC 8032).
@@ -111,10 +170,10 @@ noxtls_return_t noxtls_ed25519_public_key(const uint8_t private_key[NOXTLS_ED255
  * @param signature Output 64-byte signature (R || S).
  * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
-noxtls_return_t noxtls_ed25519_sign(const uint8_t private_key[NOXTLS_ED25519_PRIVATE_KEY_SIZE],
+noxtls_return_t noxtls_ed25519_sign(const uint8_t *private_key,
                                     const uint8_t *noxtls_message,
                                     uint32_t message_len,
-                                    uint8_t signature[NOXTLS_ED25519_SIGNATURE_SIZE]);
+                                    uint8_t *signature);
 
 /**
  * @brief Verify an Ed25519 signature (RFC 8032).
@@ -124,10 +183,84 @@ noxtls_return_t noxtls_ed25519_sign(const uint8_t private_key[NOXTLS_ED25519_PRI
  * @param signature Input 64-byte signature (R || S).
  * @return NOXTLS_RETURN_SUCCESS if valid, NOXTLS_RETURN_FAILED if invalid, or another error code.
  */
-noxtls_return_t noxtls_ed25519_verify(const uint8_t public_key[NOXTLS_ED25519_PUBLIC_KEY_SIZE],
+noxtls_return_t noxtls_ed25519_verify(const uint8_t *public_key,
                                       const uint8_t *noxtls_message,
                                       uint32_t message_len,
-                                      const uint8_t signature[NOXTLS_ED25519_SIGNATURE_SIZE]);
+                                      const uint8_t *signature);
+
+/**
+ * @brief Ed25519 verify stream init.
+ * @param ctx Operation context.
+ * @param public_key Public key buffer.
+ * @param signature Signature buffer.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+noxtls_return_t noxtls_ed25519_verify_stream_init(noxtls_ed25519_verify_stream_ctx_t *ctx,
+                                                  const uint8_t *public_key,
+                                                  const uint8_t *signature);
+/**
+ * @brief Ed25519 verify stream update.
+ * @param ctx Operation context.
+ * @param message_part Message part input.
+ * @param message_part_len Message part len in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+noxtls_return_t noxtls_ed25519_verify_stream_update(noxtls_ed25519_verify_stream_ctx_t *ctx,
+                                                    const uint8_t *message_part,
+                                                    uint32_t message_part_len);
+/**
+ * @brief Ed25519 verify stream final.
+ * @param ctx Operation context.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+noxtls_return_t noxtls_ed25519_verify_stream_final(noxtls_ed25519_verify_stream_ctx_t *ctx);
+
+#if NOXTLS_PORT_ED25519_ACCEL
+/**
+ * @brief Optional platform hook: verify an Ed25519 signature from k = SHA-512(dom || R || A || M).
+ *
+ * Implemented by the selected accelerator port when NOXTLS_PORT_ED25519_ACCEL is
+ * set (common/noxtls_accel_port.h). Called after the S < L check (RFC 8032 §5.1.7).
+ *
+ * @param[in] public_key Public key A (32 bytes).
+ * @param[in] signature  Signature R || S (64 bytes).
+ * @param[in] k_digest   SHA-512 digest k (64 bytes, not reduced).
+ *
+ * @return NOXTLS_RETURN_SUCCESS (valid), NOXTLS_RETURN_FAILED (invalid), or
+ *         NOXTLS_RETURN_NOT_SUPPORTED to verify in software.
+ */
+noxtls_return_t noxtls_ed25519_verify_accel_port(const uint8_t public_key[NOXTLS_ED25519_PUBLIC_KEY_SIZE],
+                                                 const uint8_t signature[NOXTLS_ED25519_SIGNATURE_SIZE],
+                                                 const uint8_t k_digest[NOXTLS_ED25519_SHA512_DIGEST_BYTES]);
+
+/**
+ * @brief Optional platform hook: encode [s]B for Ed25519 keygen and signing.
+ *
+ * @param[out] out  Encoded 32-byte point.
+ * @param[in]  s_le Little-endian 32-byte scalar.
+ *
+ * @return NOXTLS_RETURN_SUCCESS or NOXTLS_RETURN_NOT_SUPPORTED to compute in software.
+ */
+noxtls_return_t noxtls_ed25519_base_encode_accel_port(uint8_t out[NOXTLS_ED25519_PUBLIC_KEY_SIZE],
+                                                      const uint8_t s_le[NOXTLS_ED25519_FE25519_BYTES]);
+#endif /* NOXTLS_PORT_ED25519_ACCEL */
+
+/**
+ * @brief Verify an Ed25519 signature over two concatenated message parts.
+ * @param public_key Input 32-byte public key encoding.
+ * @param message_part_a First message segment bytes.
+ * @param message_part_a_len First segment length in bytes.
+ * @param message_part_b Second message segment bytes.
+ * @param message_part_b_len Second segment length in bytes.
+ * @param signature Input 64-byte signature (R || S).
+ * @return NOXTLS_RETURN_SUCCESS if valid, NOXTLS_RETURN_FAILED if invalid, or another error code.
+ */
+noxtls_return_t noxtls_ed25519_verify_split(const uint8_t *public_key,
+                                            const uint8_t *message_part_a,
+                                            uint32_t message_part_a_len,
+                                            const uint8_t *message_part_b,
+                                            uint32_t message_part_b_len,
+                                            const uint8_t *signature);
 
 /**
  * @brief Sign with Ed25519ctx (RFC 8032): dom2(0, context) prepended to SHA-512 inputs.
@@ -139,12 +272,12 @@ noxtls_return_t noxtls_ed25519_verify(const uint8_t public_key[NOXTLS_ED25519_PU
  * @param signature Output 64-byte signature (R || S).
  * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
-noxtls_return_t noxtls_ed25519ctx_sign(const uint8_t private_key[NOXTLS_ED25519_PRIVATE_KEY_SIZE],
+noxtls_return_t noxtls_ed25519ctx_sign(const uint8_t *private_key,
                                        const uint8_t *context,
                                        uint32_t context_len,
                                        const uint8_t *noxtls_message,
                                        uint32_t message_len,
-                                       uint8_t signature[NOXTLS_ED25519_SIGNATURE_SIZE]);
+                                       uint8_t *signature);
 
 /**
  * @brief Verify Ed25519ctx signature (RFC 8032).
@@ -156,12 +289,12 @@ noxtls_return_t noxtls_ed25519ctx_sign(const uint8_t private_key[NOXTLS_ED25519_
  * @param signature Input 64-byte signature (R || S).
  * @return NOXTLS_RETURN_SUCCESS if valid, NOXTLS_RETURN_FAILED if invalid, or another error code.
  */
-noxtls_return_t noxtls_ed25519ctx_verify(const uint8_t public_key[NOXTLS_ED25519_PUBLIC_KEY_SIZE],
+noxtls_return_t noxtls_ed25519ctx_verify(const uint8_t *public_key,
                                          const uint8_t *context,
                                          uint32_t context_len,
                                          const uint8_t *noxtls_message,
                                          uint32_t message_len,
-                                         const uint8_t signature[NOXTLS_ED25519_SIGNATURE_SIZE]);
+                                         const uint8_t *signature);
 
 /**
  * @brief Sign with Ed25519ph (RFC 8032): PH(M) = SHA-512(M); dom2(1, "") prepended to hash inputs.
@@ -171,10 +304,10 @@ noxtls_return_t noxtls_ed25519ctx_verify(const uint8_t public_key[NOXTLS_ED25519
  * @param signature Output 64-byte signature (R || S).
  * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
-noxtls_return_t noxtls_ed25519ph_sign(const uint8_t private_key[NOXTLS_ED25519_PRIVATE_KEY_SIZE],
+noxtls_return_t noxtls_ed25519ph_sign(const uint8_t *private_key,
                                       const uint8_t *noxtls_message,
                                       uint32_t message_len,
-                                      uint8_t signature[NOXTLS_ED25519_SIGNATURE_SIZE]);
+                                      uint8_t *signature);
 
 /**
  * @brief Verify Ed25519ph signature (RFC 8032).
@@ -184,13 +317,15 @@ noxtls_return_t noxtls_ed25519ph_sign(const uint8_t private_key[NOXTLS_ED25519_P
  * @param signature Input 64-byte signature (R || S).
  * @return NOXTLS_RETURN_SUCCESS if valid, NOXTLS_RETURN_FAILED if invalid, or another error code.
  */
-noxtls_return_t noxtls_ed25519ph_verify(const uint8_t public_key[NOXTLS_ED25519_PUBLIC_KEY_SIZE],
+noxtls_return_t noxtls_ed25519ph_verify(const uint8_t *public_key,
                                         const uint8_t *noxtls_message,
                                         uint32_t message_len,
-                                        const uint8_t signature[NOXTLS_ED25519_SIGNATURE_SIZE]);
+                                        const uint8_t *signature);
 
 #ifdef __cplusplus
 }
 #endif
 
-#endif /* _NOXTLS_ED25519_H_ */
+/** @} */
+
+#endif /* NOXTLS_ED25519_H_ */

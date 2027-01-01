@@ -146,8 +146,33 @@ foreach ($header in $libraryHeaders) {
     Copy-FileWithRelativePath -File $header -BasePath $upstreamLibRoot -DestinationRoot (Join-Path $includeRoot "noxtls-lib")
 }
 
+$excludedLibrarySources = @(
+    "common/getopt_win.c",
+    "common/noxtls_cc13xx_crypto.c",
+    "common/noxtls_debug_printf_stdio.c",
+    "encryption/aes/noxtls_aes_accel_apple.c",
+    "encryption/aes/noxtls_aes_accel_cc13xx_port.c",
+    "encryption/aes/noxtls_aes_accel_ni.c",
+    "encryption/aes/noxtls_aes_accel_noxv_port.c",
+    "encryption/aes/noxtls_aes_accel_nrf52_port.c",
+    "encryption/aes/noxtls_aes_accel_stm32_port.c",
+    "mdigest/sha256/noxtls_sha256_accel_noxv_port.c",
+    "mdigest/sha512/noxtls_sha512_accel_cc13xx_port.c",
+    "pkc/ecc/noxtls_ecc_accel_cc13xx_port.c",
+    "pkc/ecc/noxtls_ecc_accel_nordic_cc31x.c",
+    "pkc/ecc/noxtls_ecc_accel_noxv_port.c",
+    "selftest/noxtls_pct.c",
+    "tls/noxtls_tls_ticket.c"
+)
+
 $librarySources = Get-ChildItem -Path $upstreamLibRoot -Recurse -File -Filter *.c |
-    Where-Object { $_.Name -notmatch "^test_.*" } |
+    Where-Object {
+        if ($_.Name -match "^test_.*") { return $false }
+        $rel = To-PackRelativePath -FilePath $_.FullName -BasePath $upstreamLibRoot
+        if ($rel.StartsWith("vendor/")) { return $false }
+        if ($excludedLibrarySources -contains $rel) { return $false }
+        return $true
+    } |
     Sort-Object FullName
 foreach ($sourceFile in $librarySources) {
     Copy-FileWithRelativePath -File $sourceFile -BasePath $upstreamLibRoot -DestinationRoot (Join-Path $sourceRoot "noxtls-lib")
@@ -199,6 +224,12 @@ if (-not $SkipPdscUpdate) {
     foreach ($syncedSource in $syncedSources) {
         $relativeSource = To-PackRelativePath -FilePath $syncedSource.FullName -BasePath $packRoot
         $generatedPdscLines += ("                    <file category=""sourceC"" name=""{0}""/>" -f $relativeSource)
+    }
+
+    $syncedIncFiles = Get-ChildItem -Path $sourceRoot -Recurse -File -Filter *.inc | Sort-Object FullName
+    foreach ($syncedInc in $syncedIncFiles) {
+        $relativeInc = To-PackRelativePath -FilePath $syncedInc.FullName -BasePath $packRoot
+        $generatedPdscLines += ("                    <file category=""header"" name=""{0}""/>" -f $relativeInc)
     }
 
     $updatedProjectPdsc = $false

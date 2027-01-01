@@ -4,114 +4,169 @@
 * SPDX-License-Identifier: GPL-2.0-or-later OR NoxTLS-Commercial
 *
 *
+* This file is part of the NoxTLS Library.
 *
-* NOTICE:  All information contained herein, source code, binaries and
-* derived works is, and remains
-* the property of Argenox Technologies and its suppliers,
-* if any.  The intellectual and technical concepts contained
-* herein are proprietary to Argenox Technologies
-* and its suppliers may be covered by U.S. and Foreign Patents,
-* patents in process, and are protected by trade secret or copyright law.
-* Dissemination of this information or reproduction of this material
-* is strictly forbidden unless prior written permission is obtained
-* from Argenox Technologies.
+* Licensed under the GNU General Public License v2.0 or later,
+* or alternatively under a commercial license from
+* Argenox Technologies LLC.
 *
-* THIS SOFTWARE IS PROVIDED BY ARGENOX "AS IS" AND
-* ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
-* WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
-* DISCLAIMED. IN NO EVENT SHALL ARGENOX TECHNOLOGIES LLC BE LIABLE FOR ANY
-* DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
-* (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
-* LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
-* ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
-* (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
-* SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-*
+* See the LICENSE file in the project root for full details.
 * CONTACT: info@argenox.com
-* 
+*
 *
 * File:    noxtls_tls_kdf.h
 * Summary: TLS Key Derivation Functions (PRF, HKDF)
 *
-*/
+*
+*****************************************************************************/
 
-#ifndef _NOXTLS_TLS_KDF_H_
-#define _NOXTLS_TLS_KDF_H_
+#ifndef NOXTLS_TLS_KDF_H_
+#define NOXTLS_TLS_KDF_H_
 
 #include <stdint.h>
 
 #include "noxtls_common.h"
-#include "noxtls_tls_common.h"
 #include "mdigest/noxtls_hash.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-/* HMAC Context */
-typedef struct
-{
-    noxtls_hash_algos_t hash_algo;  /* Hash algorithm (SHA-256 or SHA-384) */
-    uint8_t key[128];                 /* HMAC key (max size for SHA-512) */
-    uint32_t key_len;                 /* Key length */
-    uint8_t o_key_pad[128];           /* Outer key padding */
-    uint8_t i_key_pad[128];           /* Inner key padding */
-    void *hash_ctx;                    /* Hash context (opaque) */
-} hmac_context_t;
-
-/* HMAC Functions */
-noxtls_return_t noxtls_hmac_init(hmac_context_t *ctx, noxtls_hash_algos_t hash_algo, const uint8_t *key, uint32_t key_len);
-noxtls_return_t noxtls_hmac_update(hmac_context_t *ctx, const uint8_t *data, uint32_t data_len);
-noxtls_return_t noxtls_hmac_final(hmac_context_t *ctx, uint8_t *mac, uint32_t *mac_len);
-noxtls_return_t noxtls_hmac_free(hmac_context_t *ctx);
-noxtls_return_t hmac_compute(noxtls_hash_algos_t hash_algo, const uint8_t *key, uint32_t key_len,
-                               const uint8_t *data, uint32_t data_len, uint8_t *mac, uint32_t *mac_len);
-
-/* TLS 1.2 PRF (Pseudo-Random Function) */
+/**
+ * @brief TLS 1.2 PRF (Pseudo-Random Function)
+ *
+ * @param[in] secret Secret.
+ * @param[in] secret_len Secret length.
+ * @param[in] label Label.
+ * @param[in] label_len Label length.
+ * @param[in] seed Seed.
+ * @param[in] seed_len Seed length.
+ * @param[out] output Output buffer.
+ * @param[in] output_len Length in bytes.
+ * @param[in] hash_algo Hash algorithm identifier.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t tls12_prf(const uint8_t *secret, uint32_t secret_len,
                            const uint8_t *label, uint32_t label_len,
                            const uint8_t *seed, uint32_t seed_len,
                            uint8_t *output, uint32_t output_len,
                            noxtls_hash_algos_t hash_algo);
 
-/* TLS 1.0/1.1 PRF (uses MD5 and SHA-1) */
+/**
+ * @brief Public TLS 1.2 PRF (RFC 5246 section 5): P_hash(secret, label || seed).
+ *
+ * For protocols that reuse the TLS 1.2 PRF (EAP-TLS, key export). Only
+ * SHA-256 and SHA-384 are accepted, the hashes of the TLS 1.2 cipher suites.
+ *
+ * @param[in] hash_algo NOXTLS_HASH_SHA_256 or NOXTLS_HASH_SHA_384.
+ * @param[in] secret Secret.
+ * @param[in] secret_len Secret length.
+ * @param[in] label ASCII label without terminator (may be NULL when label_len is 0).
+ * @param[in] label_len Label length.
+ * @param[in] seed Seed (not NULL).
+ * @param[in] seed_len Seed length.
+ * @param[out] output Derived bytes; wiped on failure.
+ * @param[in] output_len Number of bytes to derive (non-zero).
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+noxtls_return_t noxtls_tls12_prf(noxtls_hash_algos_t hash_algo,
+                                 const uint8_t *secret, uint32_t secret_len,
+                                 const uint8_t *label, uint32_t label_len,
+                                 const uint8_t *seed, uint32_t seed_len,
+                                 uint8_t *output, uint32_t output_len);
+
+/**
+ * @brief TLS 1.0/1.1 PRF (uses MD5 and SHA-1)
+ *
+ * @param[in] secret Secret.
+ * @param[in] secret_len Secret length.
+ * @param[in] label Label.
+ * @param[in] label_len Label length.
+ * @param[in] seed Seed.
+ * @param[in] seed_len Seed length.
+ * @param[out] output Output buffer.
+ * @param[in] output_len Length in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t tls10_prf(const uint8_t *secret, uint32_t secret_len,
                            const uint8_t *label, uint32_t label_len,
                            const uint8_t *seed, uint32_t seed_len,
                            uint8_t *output, uint32_t output_len);
 
-/* HKDF Functions (RFC 5869) */
-noxtls_return_t hkdf_extract(noxtls_hash_algos_t hash_algo,
-                               const uint8_t *salt, uint32_t salt_len,
-                               const uint8_t *ikm, uint32_t ikm_len,
-                               uint8_t *prk, uint32_t *prk_len);
-
-noxtls_return_t hkdf_expand(noxtls_hash_algos_t hash_algo,
-                              const uint8_t *prk, uint32_t prk_len,
-                              const uint8_t *info, uint32_t info_len,
-                              uint8_t *okm, uint32_t okm_len);
-
-/* TLS 1.3 HKDF-Expand-Label (RFC 8446 Section 7.1) */
+/**
+ * @brief TLS 1.3 HKDF-Expand-Label (RFC 8446 Section 7.1)
+ *
+ * @param[in] hash_algo Hash algorithm identifier.
+ * @param[in] secret Secret.
+ * @param[in] secret_len Secret length.
+ * @param[in] label Label.
+ * @param[in] label_len Label length.
+ * @param[in] context Context.
+ * @param[in] context_len Context length.
+ * @param[out] output Output buffer.
+ * @param[in] output_len Length in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t tls13_hkdf_expand_label(noxtls_hash_algos_t hash_algo,
                                           const uint8_t *secret, uint32_t secret_len,
                                           const uint8_t *label, uint32_t label_len,
                                           const uint8_t *context, uint32_t context_len,
                                           uint8_t *output, uint32_t output_len);
 
-/* DTLS 1.3 HKDF-Expand-Label (RFC 9147 Section 5.9, "dtls13" prefix) */
+/**
+ * @brief DTLS 1.3 HKDF-Expand-Label (RFC 9147 Section 5.9, "dtls13" prefix)
+ *
+ * @param[in] hash_algo Hash algorithm identifier.
+ * @param[in] secret Secret.
+ * @param[in] secret_len Secret length.
+ * @param[in] label Label.
+ * @param[in] label_len Label length.
+ * @param[in] context Context.
+ * @param[in] context_len Context length.
+ * @param[out] output Output buffer.
+ * @param[in] output_len Length in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t dtls13_hkdf_expand_label(noxtls_hash_algos_t hash_algo,
                                           const uint8_t *secret, uint32_t secret_len,
                                           const uint8_t *label, uint32_t label_len,
                                           const uint8_t *context, uint32_t context_len,
                                           uint8_t *output, uint32_t output_len);
 
-/* TLS 1.3 Derive-Secret (RFC 8446 Section 7.1) */
+/**
+ * @brief TLS 1.3 Derive-Secret (RFC 8446 Section 7.1)
+ *
+ * @param[in] hash_algo Hash algorithm identifier.
+ * @param[in] secret Secret.
+ * @param[in] secret_len Secret length.
+ * @param[in] label Label.
+ * @param[in] label_len Label length.
+ * @param[in] messages Messages.
+ * @param[in] messages_len Messages length.
+ * @param[out] output Output buffer.
+ * @param[in] output_len Length in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t tls13_derive_secret(noxtls_hash_algos_t hash_algo,
                                       const uint8_t *secret, uint32_t secret_len,
                                       const uint8_t *label, uint32_t label_len,
                                       const uint8_t *messages, uint32_t messages_len,
                                       uint8_t *output, uint32_t output_len);
 
+/**
+ * @brief Derive DTLS 1.3 secret.
+ *
+ * @param[in] hash_algo Hash algorithm identifier.
+ * @param[in] secret Secret.
+ * @param[in] secret_len Secret length.
+ * @param[in] label Label.
+ * @param[in] label_len Label length.
+ * @param[in] messages Messages.
+ * @param[in] messages_len Messages length.
+ * @param[out] output Output buffer.
+ * @param[in] output_len Length in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t dtls13_derive_secret(noxtls_hash_algos_t hash_algo,
                                       const uint8_t *secret, uint32_t secret_len,
                                       const uint8_t *label, uint32_t label_len,
@@ -122,5 +177,5 @@ noxtls_return_t dtls13_derive_secret(noxtls_hash_algos_t hash_algo,
 }
 #endif
 
-#endif /* _NOXTLS_TLS_KDF_H_ */
+#endif /* NOXTLS_TLS_KDF_H_ */
 

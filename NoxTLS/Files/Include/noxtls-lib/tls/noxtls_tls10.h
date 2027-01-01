@@ -4,39 +4,26 @@
 * SPDX-License-Identifier: GPL-2.0-or-later OR NoxTLS-Commercial
 *
 *
+* This file is part of the NoxTLS Library.
 *
-* NOTICE:  All information contained herein, source code, binaries and
-* derived works is, and remains
-* the property of Argenox Technologies and its suppliers,
-* if any.  The intellectual and technical concepts contained
-* herein are proprietary to Argenox Technologies
-* and its suppliers may be covered by U.S. and Foreign Patents,
-* patents in process, and are protected by trade secret or copyright law.
-* Dissemination of this information or reproduction of this material
-* is strictly forbidden unless prior written permission is obtained
-* from Argenox Technologies.
+* Licensed under the GNU General Public License v2.0 or later,
+* or alternatively under a commercial license from
+* Argenox Technologies LLC.
 *
-* THIS SOFTWARE IS PROVIDED BY ARGENOX "AS IS" AND
-* ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
-* WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
-* DISCLAIMED. IN NO EVENT SHALL ARGENOX TECHNOLOGIES LLC BE LIABLE FOR ANY
-* DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
-* (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
-* LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
-* ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
-* (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
-* SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-*
+* See the LICENSE file in the project root for full details.
 * CONTACT: info@argenox.com
-* 
+*
 *
 * File:    noxtls_tls10.h
-* Summary: TLS 1.0 Implementation
+* Summary: TLS 1.0 Definitions
 *
-*/
+* Note: TLS1.0 is deprecated and should not be used for new deployments.
+*       It is left here for legacy reasons but won't be supported
+*
+*****************************************************************************/
 
-#ifndef _NOXTLS_TLS10_H_
-#define _NOXTLS_TLS10_H_
+#ifndef NOXTLS_TLS10_H_
+#define NOXTLS_TLS10_H_
 
 #include <stdint.h>
 
@@ -48,46 +35,213 @@
 extern "C" {
 #endif
 
+#if NOXTLS_FEATURE_TLS10
+
 /* TLS 1.0 Context: same as TLS 1.2 context (use noxtls_tls12_context_init_with_version for TLS 1.0) */
 typedef tls12_context_t tls10_context_t;
 
-/* TLS 1.0 Functions */
+/**
+ * @brief TLS 1.0 Functions
+ *
+ * @param[in,out] ctx TLS 1.0 connection context.
+ * @param[in] role TLS endpoint role (client or server).
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_tls10_context_init(tls10_context_t *ctx, tls_role_t role);
+/**
+ * @brief Handle TLS 1.0 context Release.
+ *
+ * @param[in,out] ctx TLS 1.0 connection context.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_tls10_context_free(tls10_context_t *ctx);
+/**
+ * @brief Connect TLS 1.0 state.
+ *
+ * @param[in,out] ctx TLS 1.0 connection context.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_tls10_connect(tls10_context_t *ctx);
+/**
+ * @brief Accept TLS 1.0 state.
+ *
+ * @param[in,out] ctx TLS 1.0 connection context.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_tls10_accept(tls10_context_t *ctx);
+/**
+ * @brief Send TLS 1.0 state.
+ *
+ * @param[in,out] ctx TLS 1.0 connection context.
+ * @param[in] data Input data buffer.
+ * @param[in] len Length of the input data in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_tls10_send(tls10_context_t *ctx, const uint8_t *data, uint32_t len);
+/**
+ * @brief Receive TLS 1.0 state.
+ *
+ * @param[in,out] ctx TLS 1.0 connection context.
+ * @param[in,out] data Input data buffer.
+ * @param[in,out] len Length of the buffer in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_tls10_recv(tls10_context_t *ctx, uint8_t *data, uint32_t *len);
+/**
+ * @brief Close TLS 1.0 state.
+ *
+ * @param[in,out] ctx TLS 1.0 connection context.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_tls10_close(tls10_context_t *ctx);
 
-/* TLS 1.0 Client Handshake Functions */
+/**
+ * @brief TLS 1.0 Client Handshake Functions
+ *
+ * @param[in,out] ctx TLS 1.0 connection context.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_tls10_send_client_hello(tls10_context_t *ctx);
+/**
+ * @brief Receive TLS 1.0 server hello.
+ *
+ * @param[in,out] ctx TLS 1.0 connection context.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_tls10_recv_server_hello(tls10_context_t *ctx);
+/**
+ * @brief Receive TLS 1.0 certificate.
+ *
+ * @param[in,out] ctx TLS 1.0 connection context.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_tls10_recv_certificate(tls10_context_t *ctx);
+/**
+ * @brief Receive TLS 1.0 server key exchange.
+ *
+ * @param[in,out] ctx TLS 1.0 connection context.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_tls10_recv_server_key_exchange(tls10_context_t *ctx);
+/**
+ * @brief Receive TLS 1.0 server hello done.
+ *
+ * @param[in,out] ctx TLS 1.0 connection context.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_tls10_recv_server_hello_done(tls10_context_t *ctx);
+/**
+ * @brief Send TLS 1.0 client key exchange.
+ *
+ * @param[in,out] ctx TLS 1.0 connection context.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_tls10_send_client_key_exchange(tls10_context_t *ctx);
+/**
+ * @brief Send TLS 1.0 change cipher spec.
+ *
+ * @param[in,out] ctx TLS 1.0 connection context.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_tls10_send_change_cipher_spec(tls10_context_t *ctx);
+/**
+ * @brief Send TLS 1.0 finished.
+ *
+ * @param[in,out] ctx TLS 1.0 connection context.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_tls10_send_finished(tls10_context_t *ctx);
+/**
+ * @brief Receive TLS 1.0 change cipher spec.
+ *
+ * @param[in,out] ctx TLS 1.0 connection context.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_tls10_recv_change_cipher_spec(tls10_context_t *ctx);
+/**
+ * @brief Receive TLS 1.0 finished.
+ *
+ * @param[in,out] ctx TLS 1.0 connection context.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_tls10_recv_finished(tls10_context_t *ctx);
 
-/* TLS 1.0 Server Handshake Functions */
+/**
+ * @brief TLS 1.0 Server Handshake Functions
+ *
+ * @param[in,out] ctx TLS 1.0 connection context.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_tls10_recv_client_hello(tls10_context_t *ctx);
+/**
+ * @brief Send TLS 1.0 server hello.
+ *
+ * @param[in,out] ctx TLS 1.0 connection context.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_tls10_send_server_hello(tls10_context_t *ctx);
+/**
+ * @brief Send TLS 1.0 certificate.
+ *
+ * @param[in,out] ctx TLS 1.0 connection context.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_tls10_send_certificate(tls10_context_t *ctx);
+/**
+ * @brief Send TLS 1.0 server key exchange.
+ *
+ * @param[in,out] ctx TLS 1.0 connection context.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_tls10_send_server_key_exchange(tls10_context_t *ctx);
+/**
+ * @brief Send TLS 1.0 server hello done.
+ *
+ * @param[in,out] ctx TLS 1.0 connection context.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_tls10_send_server_hello_done(tls10_context_t *ctx);
+/**
+ * @brief Receive TLS 1.0 client key exchange.
+ *
+ * @param[in,out] ctx TLS 1.0 connection context.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_tls10_recv_client_key_exchange(tls10_context_t *ctx);
+/**
+ * @brief Receive TLS 1.0 change cipher spec client.
+ *
+ * @param[in,out] ctx TLS 1.0 connection context.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_tls10_recv_change_cipher_spec_client(tls10_context_t *ctx);
+/**
+ * @brief Receive TLS 1.0 finished client.
+ *
+ * @param[in,out] ctx TLS 1.0 connection context.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_tls10_recv_finished_client(tls10_context_t *ctx);
+/**
+ * @brief Send TLS 1.0 change cipher spec server.
+ *
+ * @param[in,out] ctx TLS 1.0 connection context.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_tls10_send_change_cipher_spec_server(tls10_context_t *ctx);
+/**
+ * @brief Send TLS 1.0 finished server.
+ *
+ * @param[in,out] ctx TLS 1.0 connection context.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_tls10_send_finished_server(tls10_context_t *ctx);
+
+#endif /* NOXTLS_FEATURE_TLS10 */
 
 #ifdef __cplusplus
 }
 #endif
 
-#endif /* _NOXTLS_TLS10_H_ */
-
+#endif /* NOXTLS_TLS10_H_ */
 

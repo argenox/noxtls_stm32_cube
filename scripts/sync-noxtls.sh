@@ -157,7 +157,39 @@ while IFS= read -r -d '' header_file; do
   copy_with_relative_path "$header_file" "$upstream_lib_root" "$include_root/noxtls-lib"
 done < <(find "$upstream_lib_root" -type f -name '*.h' -print0 | sort -z)
 
+is_excluded_source() {
+  local rel="$1"
+  case "$rel" in
+    vendor/*|\
+    common/getopt_win.c|\
+    common/noxtls_cc13xx_crypto.c|\
+    common/noxtls_debug_printf_stdio.c|\
+    encryption/aes/noxtls_aes_accel_apple.c|\
+    encryption/aes/noxtls_aes_accel_cc13xx_port.c|\
+    encryption/aes/noxtls_aes_accel_ni.c|\
+    encryption/aes/noxtls_aes_accel_noxv_port.c|\
+    encryption/aes/noxtls_aes_accel_nrf52_port.c|\
+    encryption/aes/noxtls_aes_accel_stm32_port.c|\
+    mdigest/sha256/noxtls_sha256_accel_noxv_port.c|\
+    mdigest/sha512/noxtls_sha512_accel_cc13xx_port.c|\
+    pkc/ecc/noxtls_ecc_accel_cc13xx_port.c|\
+    pkc/ecc/noxtls_ecc_accel_nordic_cc31x.c|\
+    pkc/ecc/noxtls_ecc_accel_noxv_port.c|\
+    selftest/noxtls_pct.c|\
+    tls/noxtls_tls_ticket.c)
+      return 0
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
 while IFS= read -r -d '' source_file; do
+  rel_src="${source_file#"$upstream_lib_root"/}"
+  if is_excluded_source "$rel_src"; then
+    continue
+  fi
   copy_with_relative_path "$source_file" "$upstream_lib_root" "$source_root/noxtls-lib"
 done < <(find "$upstream_lib_root" -type f -name '*.c' ! -name 'test_*.c' -print0 | sort -z)
 
@@ -199,6 +231,11 @@ if [[ "$skip_pdsc_update" -eq 0 ]]; then
     rel_source="$(to_pack_relative "$synced_source")"
     printf '                    <file category="sourceC" name="%s"/>\n' "$rel_source" >> "$generated_lines_file"
   done < <(find "$source_root" -type f -name '*.c' -print0 | sort -z)
+
+  while IFS= read -r -d '' synced_inc; do
+    rel_inc="$(to_pack_relative "$synced_inc")"
+    printf '                    <file category="header" name="%s"/>\n' "$rel_inc" >> "$generated_lines_file"
+  done < <(find "$source_root" -type f -name '*.inc' -print0 | sort -z)
 
   updated_project_pdsc=0
   for pdsc_path in "${pdsc_paths[@]}"; do

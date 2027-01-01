@@ -4,49 +4,29 @@
 * SPDX-License-Identifier: GPL-2.0-or-later OR NoxTLS-Commercial
 *
 *
+* This file is part of the NoxTLS Library.
 *
-* NOTICE:  All information contained herein, source code, binaries and
-* derived works is, and remains
-* the property of Argenox Technologies and its suppliers,
-* if any.  The intellectual and technical concepts contained
-* herein are proprietary to Argenox Technologies
-* and its suppliers may be covered by U.S. and Foreign Patents,
-* patents in process, and are protected by trade secret or copyright law.
-* Dissemination of this information or reproduction of this material
-* is strictly forbidden unless prior written permission is obtained
-* from Argenox Technologies.
+* Licensed under the GNU General Public License v2.0 or later,
+* or alternatively under a commercial license from
+* Argenox Technologies LLC.
 *
-* THIS SOFTWARE IS PROVIDED BY ARGENOX "AS IS" AND
-* ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
-* WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
-* DISCLAIMED. IN NO EVENT SHALL ARGENOX TECHNOLOGIES LLC BE LIABLE FOR ANY
-* DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
-* (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
-* LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
-* ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
-* (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
-* SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-*
+* See the LICENSE file in the project root for full details.
 * CONTACT: info@argenox.com
-* 
+*
 *
 * File:    noxtls_aria.h
 * Summary: ARIA Block Cipher Algorithm
 *
-* ARIA is a block cipher developed in South Korea, standardized in RFC 5794.
-* It supports 128, 192, and 256-bit keys with a 128-bit block size.
-*
-*/
+*****************************************************************************/
 
 /** @addtogroup noxtls_encryption */
 /** @{ */
 
-#ifndef _NOXTLS_ARIA_H_
-#define _NOXTLS_ARIA_H_
+#ifndef NOXTLS_ARIA_H_
+#define NOXTLS_ARIA_H_
 
 /* Standard Includes */
 #include <stdint.h>
-#include <stdio.h>
 #include "noxtls_common.h"
 
 #ifdef __cplusplus
@@ -59,58 +39,57 @@ extern "C" {
 #define NOXTLS_ARIA_192_ROUNDS 14
 #define NOXTLS_ARIA_256_ROUNDS 16
 
-#define NOXTLS_ARIA_BLOCK_LENGTH 16
+#define NOXTLS_ARIA_BLOCK_LENGTH 16U
 
-typedef enum
-{
-	NOXTLS_ARIA_128_BIT = 0,
-	NOXTLS_ARIA_192_BIT = 1,
-	NOXTLS_ARIA_256_BIT = 2,
-} noxtls_aria_type_t;
+/* Unsigned identifiers (MISRA C:2025 Rule 10.3); values match historical enums. */
+typedef uint32_t noxtls_aria_type_t;
+#define NOXTLS_ARIA_128_BIT ((noxtls_aria_type_t)0U)
+#define NOXTLS_ARIA_192_BIT ((noxtls_aria_type_t)1U)
+#define NOXTLS_ARIA_256_BIT ((noxtls_aria_type_t)2U)
 
-typedef enum
-{
-	NOXTLS_ARIA_ECB = 0,
-	NOXTLS_ARIA_CBC = 1,
-	NOXTLS_ARIA_CTR = 2,
-	NOXTLS_ARIA_CFB = 3,
-	NOXTLS_ARIA_OFB = 4,
-} noxtls_aria_mode_t;
+typedef uint32_t noxtls_aria_mode_t;
+#define NOXTLS_ARIA_ECB ((noxtls_aria_mode_t)0U)
+#define NOXTLS_ARIA_CBC ((noxtls_aria_mode_t)1U)
+#define NOXTLS_ARIA_CTR ((noxtls_aria_mode_t)2U)
+#define NOXTLS_ARIA_CFB ((noxtls_aria_mode_t)3U)
+#define NOXTLS_ARIA_OFB ((noxtls_aria_mode_t)4U)
 
-typedef enum
-{
-    NOXTLS_ARIA_OP_ENCRYPT = 0,
-    NOXTLS_ARIA_OP_DECRYPT = 1,
-} noxtls_aria_operation_t;
+typedef uint32_t noxtls_aria_operation_t;
+#define NOXTLS_ARIA_OP_ENCRYPT ((noxtls_aria_operation_t)0U)
+#define NOXTLS_ARIA_OP_DECRYPT ((noxtls_aria_operation_t)1U)
 
 /* ARIA Key Schedule Structure */
 typedef struct
 {
-	uint8_t round_key[17][16];  /* Round keys (max 16 rounds + 1 initial key) */
-	int rounds;                  /* Number of rounds */
-	noxtls_aria_type_t key_type;        /* Key size type */
+    uint8_t round_key[17][16];  /* Round keys (max 16 rounds + 1 initial key) */
+    int rounds;                  /* Number of rounds */
+    noxtls_aria_type_t key_type;        /* Key size type */
 } noxtls_aria_key_t;
 
+/*
+ * Streaming context. Only the key schedule the selected mode/operation needs
+ * is kept: the decryption schedule for ECB/CBC decryption, the encryption
+ * schedule otherwise (CTR/CFB/OFB decrypt with the forward cipher). The raw
+ * key is not stored.
+ */
 typedef struct
 {
-    uint8_t key[32];
+    noxtls_aria_key_t sched;
     uint8_t feedback[NOXTLS_ARIA_BLOCK_LENGTH];
     uint8_t partial[NOXTLS_ARIA_BLOCK_LENGTH];
-    uint8_t key_len;
-    uint8_t partial_len;
     noxtls_aria_type_t type;
     noxtls_aria_mode_t mode;
     noxtls_aria_operation_t op;
+    uint8_t key_len;
+    uint8_t partial_len;
     uint8_t initialized;
-    noxtls_aria_key_t enc_key;
-    noxtls_aria_key_t dec_key;
 } noxtls_aria_context_t;
 
 /* Core ARIA Functions */
 noxtls_return_t noxtls_aria_set_encrypt_key(const uint8_t *user_key, noxtls_aria_type_t key_type, noxtls_aria_key_t *key);
 noxtls_return_t noxtls_aria_set_decrypt_key(const uint8_t *user_key, noxtls_aria_type_t key_type, noxtls_aria_key_t *key);
-void noxtls_aria_encrypt_block(const noxtls_aria_key_t *key, const uint8_t in[16], uint8_t out[16]);
-void noxtls_aria_decrypt_block(const noxtls_aria_key_t *key, const uint8_t in[16], uint8_t out[16]);
+void noxtls_aria_encrypt_block(const noxtls_aria_key_t *key, const uint8_t *in, uint8_t *out);
+void noxtls_aria_decrypt_block(const noxtls_aria_key_t *key, const uint8_t *in, uint8_t *out);
 
 /* High-level ARIA Functions */
 noxtls_return_t noxtls_aria_encrypt_data(const uint8_t* key,
@@ -132,6 +111,20 @@ noxtls_return_t noxtls_aria_decrypt_data(const uint8_t* key,
 noxtls_return_t noxtls_aria_self_test(void);
 
 /* ARIA Mode-Specific Functions */
+noxtls_return_t noxtls_aria_encrypt_ecb(const uint8_t* key,
+                     const uint8_t* data,
+                     uint32_t data_len,
+                     const uint8_t * iv,
+                     uint8_t* output,
+                     noxtls_aria_type_t type);
+
+noxtls_return_t noxtls_aria_decrypt_ecb(const uint8_t* key,
+                     const uint8_t* data,
+                     uint32_t data_len,
+                     const uint8_t * iv,
+                     uint8_t* output,
+                     noxtls_aria_type_t type);
+
 noxtls_return_t noxtls_aria_encrypt_cbc(const uint8_t* key,
                      const uint8_t* data,
                      uint32_t data_len,
@@ -140,6 +133,48 @@ noxtls_return_t noxtls_aria_encrypt_cbc(const uint8_t* key,
                      noxtls_aria_type_t type);
 
 noxtls_return_t noxtls_aria_decrypt_cbc(const uint8_t* key,
+                     const uint8_t* data,
+                     uint32_t data_len,
+                     const uint8_t * iv,
+                     uint8_t* output,
+                     noxtls_aria_type_t type);
+
+noxtls_return_t noxtls_aria_encrypt_ctr(const uint8_t* key,
+                     const uint8_t* data,
+                     uint32_t data_len,
+                     const uint8_t * iv,
+                     uint8_t* output,
+                     noxtls_aria_type_t type);
+
+noxtls_return_t noxtls_aria_decrypt_ctr(const uint8_t* key,
+                     const uint8_t* data,
+                     uint32_t data_len,
+                     const uint8_t * iv,
+                     uint8_t* output,
+                     noxtls_aria_type_t type);
+
+noxtls_return_t noxtls_aria_encrypt_cfb(const uint8_t* key,
+                     const uint8_t* data,
+                     uint32_t data_len,
+                     const uint8_t * iv,
+                     uint8_t* output,
+                     noxtls_aria_type_t type);
+
+noxtls_return_t noxtls_aria_decrypt_cfb(const uint8_t* key,
+                     const uint8_t* data,
+                     uint32_t data_len,
+                     const uint8_t * iv,
+                     uint8_t* output,
+                     noxtls_aria_type_t type);
+
+noxtls_return_t noxtls_aria_encrypt_ofb(const uint8_t* key,
+                     const uint8_t* data,
+                     uint32_t data_len,
+                     const uint8_t * iv,
+                     uint8_t* output,
+                     noxtls_aria_type_t type);
+
+noxtls_return_t noxtls_aria_decrypt_ofb(const uint8_t* key,
                      const uint8_t* data,
                      uint32_t data_len,
                      const uint8_t * iv,
@@ -163,9 +198,11 @@ noxtls_return_t noxtls_aria_final(noxtls_aria_context_t *ctx,
                uint8_t *output,
                uint32_t *output_len);
 
+/** @} */
+
 #ifdef __cplusplus
 }
 #endif
 
-#endif /* _NOXTLS_ARIA_H_ */
+#endif /* NOXTLS_ARIA_H_ */
 

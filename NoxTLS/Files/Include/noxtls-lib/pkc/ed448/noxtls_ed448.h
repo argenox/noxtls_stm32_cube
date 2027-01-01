@@ -3,20 +3,33 @@
 * All rights reserved.
 * SPDX-License-Identifier: GPL-2.0-or-later OR NoxTLS-Commercial
 *
+*
+* This file is part of the NoxTLS Library.
+*
+* Licensed under the GNU General Public License v2.0 or later,
+* or alternatively under a commercial license from
+* Argenox Technologies LLC.
+*
+* See the LICENSE file in the project root for full details.
+* CONTACT: info@argenox.com
+*
+*
 * File:    noxtls_ed448.h
 * Summary: Ed448 digital signatures (RFC 8032)
 *
-*/
+*
+*****************************************************************************/
 
 /** @addtogroup noxtls_pkc */
 /** @{ */
 
-#ifndef _NOXTLS_ED448_H_
-#define _NOXTLS_ED448_H_
+#ifndef NOXTLS_ED448_H_
+#define NOXTLS_ED448_H_
 
 #include <stdint.h>
 
 #include "noxtls_common.h"
+#include "mdigest/sha3/noxtls_sha3.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -52,16 +65,24 @@ extern "C" {
 #define NOXTLS_ED448_PH_FLAG_PREHASH         1U
 /** Clamp low byte of expanded scalar (RFC 8032). */
 #define NOXTLS_ED448_SCALAR_CLAMP_BYTE0_MASK    0xFCU
-/** Clamp high byte of expanded scalar, AND mask (RFC 8032). */
-#define NOXTLS_ED448_SCALAR_CLAMP_BYTE55_AND    0x7FU
-/** Clamp high byte of expanded scalar, OR mask (RFC 8032). */
-#define NOXTLS_ED448_SCALAR_CLAMP_BYTE55_OR    0x40U
-/** Clear sign bit when decoding compressed Y (RFC 8032). */
+/** Clamp octet 55 of the expanded scalar, AND mask (RFC 8032 5.2.5: no bits cleared). */
+#define NOXTLS_ED448_SCALAR_CLAMP_BYTE55_AND    0xFFU
+/** Clamp octet 55 of the expanded scalar, OR mask (RFC 8032 5.2.5: highest bit set; octet 56 is cleared). */
+#define NOXTLS_ED448_SCALAR_CLAMP_BYTE55_OR    0x80U
+/** Reserved bits of the last encoded octet (must be zero, RFC 8032 5.2.3); bit 7 is the sign of x. */
 #define NOXTLS_ED448_COMPRESSED_Y_SIGN_MASK    0x7FU
 /** Cofactor ladder for verification (RFC 8032). */
 #define NOXTLS_ED448_VERIFY_COFACTOR            4U
 /** DRBG entropy length in bits for a 57-byte private seed. */
 #define NOXTLS_ED448_DRBG_SEED_BITS           456U
+
+typedef struct
+{
+    uint8_t public_key[NOXTLS_ED448_PUBLIC_KEY_SIZE];
+    uint8_t signature[NOXTLS_ED448_SIGNATURE_SIZE];
+    noxtls_sha3_ctx_t shake_ctx;
+    uint8_t initialized;
+} noxtls_ed448_verify_stream_ctx_t;
 
 /**
  * @brief Generate an Ed448 key pair using the library DRBG.
@@ -106,6 +127,32 @@ noxtls_return_t noxtls_ed448_verify(const uint8_t public_key[NOXTLS_ED448_PUBLIC
                                     const uint8_t *noxtls_message,
                                     uint32_t message_len,
                                     const uint8_t signature[NOXTLS_ED448_SIGNATURE_SIZE]);
+/**
+ * @brief Ed448 verify stream init.
+ * @param ctx Operation context.
+ * @param public_key Public key buffer.
+ * @param signature Signature buffer.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+noxtls_return_t noxtls_ed448_verify_stream_init(noxtls_ed448_verify_stream_ctx_t *ctx,
+                                                const uint8_t public_key[NOXTLS_ED448_PUBLIC_KEY_SIZE],
+                                                const uint8_t signature[NOXTLS_ED448_SIGNATURE_SIZE]);
+/**
+ * @brief Ed448 verify stream update.
+ * @param ctx Operation context.
+ * @param message_part Message part input.
+ * @param message_part_len Message part len in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+noxtls_return_t noxtls_ed448_verify_stream_update(noxtls_ed448_verify_stream_ctx_t *ctx,
+                                                  const uint8_t *message_part,
+                                                  uint32_t message_part_len);
+/**
+ * @brief Ed448 verify stream final.
+ * @param ctx Operation context.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+noxtls_return_t noxtls_ed448_verify_stream_final(noxtls_ed448_verify_stream_ctx_t *ctx);
 
 /**
  * @brief Sign with Ed448ctx (RFC 8032); context length 1..NOXTLS_ED448_CONTEXT_MAX.
@@ -171,4 +218,6 @@ noxtls_return_t noxtls_ed448ph_verify(const uint8_t public_key[NOXTLS_ED448_PUBL
 }
 #endif
 
-#endif /* _NOXTLS_ED448_H_ */
+/** @} */
+
+#endif /* NOXTLS_ED448_H_ */
