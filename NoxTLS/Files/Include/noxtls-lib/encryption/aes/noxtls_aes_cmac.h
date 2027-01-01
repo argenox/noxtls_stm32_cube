@@ -3,27 +3,26 @@
 * All rights reserved.
 * SPDX-License-Identifier: GPL-2.0-or-later OR NoxTLS-Commercial
 *
+*
 * This file is part of the NoxTLS Library.
 *
-* This program is free software: you can redistribute it and/or modify
-* it under the terms of the GNU General Public License as published by
-* the Free Software Foundation, either version 2 of the License, or
-* (at your option) any later version.
-*
-* Alternatively, this file may be used under the terms of a
-* commercial license from Argenox Technologies LLC.
+* Licensed under the GNU General Public License v2.0 or later,
+* or alternatively under a commercial license from
+* Argenox Technologies LLC.
 *
 * See the LICENSE file in the project root for full details.
 * CONTACT: info@argenox.com
 *
+*
 * File:    noxtls_aes_cmac.h
 * Summary: AES-CMAC (RFC 4493 / NIST SP 800-38B) for noxtls_message authentication.
-*/
+*
+*****************************************************************************/
 
 /** @addtogroup noxtls_encryption */
 
-#ifndef _NOXTLS_AES_CMAC_H_
-#define _NOXTLS_AES_CMAC_H_
+#ifndef NOXTLS_AES_CMAC_H_
+#define NOXTLS_AES_CMAC_H_
 
 #include <stdint.h>
 #include "noxtls_aes.h"
@@ -34,6 +33,53 @@ extern "C" {
 #endif
 
 #if NOXTLS_FEATURE_AES_CMAC
+
+/* The subkeys K1/K2 are derived from L = E_K(0^128) in final, not stored. */
+typedef struct
+{
+    uint8_t key[32];
+    uint8_t state[NOXTLS_AES_BLOCK_LENGTH];
+    uint8_t partial[NOXTLS_AES_BLOCK_LENGTH];
+    uint64_t total_len;
+    noxtls_aes_type_t type;
+    uint8_t key_len;
+    uint8_t partial_len;
+    uint8_t initialized;
+} noxtls_aes_cmac_context_t;
+
+/**
+ * @brief Initialize a streaming AES-CMAC context.
+ *
+ * @param ctx   AES-CMAC context to initialize
+ * @param key   AES key (16/24/32 bytes based on type)
+ * @param type  AES key type
+ * @return NOXTLS_RETURN_SUCCESS on success
+ */
+noxtls_return_t noxtls_aes_cmac_init(noxtls_aes_cmac_context_t *ctx,
+                                     const uint8_t *key,
+                                     noxtls_aes_type_t type);
+
+/**
+ * @brief Update a streaming AES-CMAC context.
+ *
+ * @param ctx      Initialized AES-CMAC context
+ * @param msg      Message chunk bytes
+ * @param msg_len  Message chunk length
+ * @return NOXTLS_RETURN_SUCCESS on success
+ */
+noxtls_return_t noxtls_aes_cmac_update(noxtls_aes_cmac_context_t *ctx,
+                                       const uint8_t *msg,
+                                       uint32_t msg_len);
+
+/**
+ * @brief Finalize a streaming AES-CMAC computation.
+ *
+ * @param ctx  Initialized AES-CMAC context
+ * @param mac  Output 16-byte MAC
+ * @return NOXTLS_RETURN_SUCCESS on success
+ */
+noxtls_return_t noxtls_aes_cmac_final(noxtls_aes_cmac_context_t *ctx,
+                                      uint8_t *mac);
 
 /**
  * @brief Compute AES-CMAC over a noxtls_message (RFC 4493).
@@ -60,4 +106,4 @@ noxtls_return_t noxtls_aes_cmac(const uint8_t *key,
 }
 #endif
 
-#endif /* _NOXTLS_AES_CMAC_H_ */
+#endif /* NOXTLS_AES_CMAC_H_ */

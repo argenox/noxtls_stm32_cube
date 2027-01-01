@@ -200,6 +200,11 @@ if [[ "$skip_pdsc_update" -eq 0 ]]; then
     printf '                    <file category="sourceC" name="%s"/>\n' "$rel_source" >> "$generated_lines_file"
   done < <(find "$source_root" -type f -name '*.c' -print0 | sort -z)
 
+  while IFS= read -r -d '' synced_inc; do
+    rel_inc="$(to_pack_relative "$synced_inc")"
+    printf '                    <file category="header" name="%s"/>\n' "$rel_inc" >> "$generated_lines_file"
+  done < <(find "$source_root" -type f -name '*.inc' -print0 | sort -z)
+
   updated_project_pdsc=0
   for pdsc_path in "${pdsc_paths[@]}"; do
     assert_exists "$pdsc_path" "Missing PDSC file: $pdsc_path"

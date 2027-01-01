@@ -201,6 +201,12 @@ if (-not $SkipPdscUpdate) {
         $generatedPdscLines += ("                    <file category=""sourceC"" name=""{0}""/>" -f $relativeSource)
     }
 
+    $syncedIncFiles = Get-ChildItem -Path $sourceRoot -Recurse -File -Filter *.inc | Sort-Object FullName
+    foreach ($syncedInc in $syncedIncFiles) {
+        $relativeInc = To-PackRelativePath -FilePath $syncedInc.FullName -BasePath $packRoot
+        $generatedPdscLines += ("                    <file category=""header"" name=""{0}""/>" -f $relativeInc)
+    }
+
     $updatedProjectPdsc = $false
     foreach ($pdscPath in $pdscPaths) {
         Assert-Exists -Path $pdscPath -Message "Missing PDSC file: $pdscPath"

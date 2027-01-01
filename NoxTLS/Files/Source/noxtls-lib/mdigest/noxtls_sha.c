@@ -6,22 +6,19 @@
 *
 * This file is part of the NoxTLS Library.
 *
-* This program is free software: you can redistribute it and/or modify
-* it under the terms of the GNU General Public License as published by
-* the Free Software Foundation, either version 2 of the License, or
-* (at your option) any later version.
-*
-* Alternatively, this file may be used under the terms of a
-* commercial license from Argenox Technologies LLC.
+* Licensed under the GNU General Public License v2.0 or later,
+* or alternatively under a commercial license from
+* Argenox Technologies LLC.
 *
 * See the LICENSE file in the project root for full details.
 * CONTACT: info@argenox.com
-* 
 *
-* File:    sha256.h
-* Summary: Bluenox Stack Configuration
 *
-*/
+* File:    noxtls_sha.c
+* Summary: NoxTLS SHA Interface Implementation
+*
+*
+*****************************************************************************/
 
 /** @addtogroup noxtls_mdigest */
 
@@ -57,262 +54,277 @@
 #endif
 
 /**
- * @brief Initialize SHA
- * 
- * @param ctx SHA context
- * @param algo Algorithm to use
- * @return noxtls_return_t NOXTLS_RETURN_SUCCESS on success, NOXTLS_RETURN_NULL if ctx is NULL
+ * @brief Initialize SHA dispatcher
+ *
+ * Feature-gated #else arms may be compile-time unreachable (2.1).
  */
 noxtls_return_t noxtls_sha_init(noxtls_sha_ctx_t * ctx, noxtls_hash_algos_t algo)
 {
-    if(ctx == NULL) {
+    if (ctx == NULL) {
         return NOXTLS_RETURN_NULL;
     }
 
     ctx->algo = algo;
-    
-    switch(ctx->algo)
-    {
-        case NOXTLS_HASH_MD4:
-#if NOXTLS_FEATURE_MD4
-            return noxtls_md4_init(ctx);
-#else
-            return NOXTLS_RETURN_NOT_SUPPORTED;
-#endif
-        case NOXTLS_HASH_MD5:
-#if NOXTLS_FEATURE_MD5
-            return noxtls_md5_init(ctx);
-#else
-            return NOXTLS_RETURN_NOT_SUPPORTED;
-#endif
-        case NOXTLS_HASH_SHA1:
-#if NOXTLS_FEATURE_SHA1
-            return noxtls_sha1_init(ctx, algo);
-#else
-            return NOXTLS_RETURN_NOT_SUPPORTED;
-#endif
-        case NOXTLS_HASH_SHA_224:
-        case NOXTLS_HASH_SHA_256:
-#if NOXTLS_FEATURE_SHA224 || NOXTLS_FEATURE_SHA256
-            if((algo == NOXTLS_HASH_SHA_224 && !NOXTLS_FEATURE_SHA224) ||
-               (algo == NOXTLS_HASH_SHA_256 && !NOXTLS_FEATURE_SHA256)) {
-                return NOXTLS_RETURN_NOT_SUPPORTED;
-            }
-            return noxtls_sha256_init(ctx, algo);
-#else
-            return NOXTLS_RETURN_NOT_SUPPORTED;
-#endif
-        case NOXTLS_HASH_SHA_384:
-        case NOXTLS_HASH_SHA_512:
-        case NOXTLS_HASH_SHA_512_224:
-        case NOXTLS_HASH_SHA_512_256:
-#if NOXTLS_FEATURE_SHA384 || NOXTLS_FEATURE_SHA512
-            if((algo == NOXTLS_HASH_SHA_384 && !NOXTLS_FEATURE_SHA384) ||
-               ((algo == NOXTLS_HASH_SHA_512 ||
-                 algo == NOXTLS_HASH_SHA_512_224 ||
-                 algo == NOXTLS_HASH_SHA_512_256) && !NOXTLS_FEATURE_SHA512)) {
-                return NOXTLS_RETURN_NOT_SUPPORTED;
-            }
-            return noxtls_sha512_init(&ctx->sha512_ctx, algo);
-#else
-            return NOXTLS_RETURN_NOT_SUPPORTED;
-#endif
-        case NOXTLS_HASH_SHA3_224:
-#if NOXTLS_FEATURE_SHA3
-            return noxtls_sha3_224_init(&ctx->sha3_ctx);
-#else
-            return NOXTLS_RETURN_NOT_SUPPORTED;
-#endif
-        case NOXTLS_HASH_SHA3_256:
-#if NOXTLS_FEATURE_SHA3
-            return noxtls_sha3_256_init(&ctx->sha3_ctx);
-#else
-            return NOXTLS_RETURN_NOT_SUPPORTED;
-#endif
-        case NOXTLS_HASH_SHA3_384:
-#if NOXTLS_FEATURE_SHA3
-            return noxtls_sha3_384_init(&ctx->sha3_ctx);
-#else
-            return NOXTLS_RETURN_NOT_SUPPORTED;
-#endif
-        case NOXTLS_HASH_SHA3_512:
-#if NOXTLS_FEATURE_SHA3
-            return noxtls_sha3_512_init(&ctx->sha3_ctx);
-#else
-            return NOXTLS_RETURN_NOT_SUPPORTED;
-#endif
-        case NOXTLS_HASH_RIPEMD160:
-#if NOXTLS_FEATURE_RIPEMD160
-            return noxtls_ripemd160_init(ctx);
-#else
-            return NOXTLS_RETURN_NOT_SUPPORTED;
-#endif
-        case NOXTLS_HASH_BLAKE2S_256:
-#if NOXTLS_FEATURE_BLAKE2
-            return noxtls_blake2s_256_init(&ctx->blake2_ctx);
-#else
-            return NOXTLS_RETURN_NOT_SUPPORTED;
-#endif
-        case NOXTLS_HASH_BLAKE2B_512:
-#if NOXTLS_FEATURE_BLAKE2
-            return noxtls_blake2b_512_init(&ctx->blake2_ctx);
-#else
-            return NOXTLS_RETURN_NOT_SUPPORTED;
-#endif
-        default:
-            return NOXTLS_RETURN_NOT_SUPPORTED;
-    }
-}
 
+    if (ctx->algo == NOXTLS_HASH_MD4) {
+#if NOXTLS_FEATURE_MD4
+        return noxtls_md4_init(ctx);
+#else
+        return NOXTLS_RETURN_NOT_SUPPORTED;
+#endif
+    }
+    if (ctx->algo == NOXTLS_HASH_MD5) {
+#if NOXTLS_FEATURE_MD5
+        return noxtls_md5_init(ctx);
+#else
+        return NOXTLS_RETURN_NOT_SUPPORTED;
+#endif
+    }
+    if (ctx->algo == NOXTLS_HASH_SHA1) {
+#if NOXTLS_FEATURE_SHA1
+        return noxtls_sha1_init(ctx, algo);
+#else
+        return NOXTLS_RETURN_NOT_SUPPORTED;
+#endif
+    }
+    if ((ctx->algo == NOXTLS_HASH_SHA_224) || (ctx->algo == NOXTLS_HASH_SHA_256)) {
+#if NOXTLS_FEATURE_SHA224
+        if (algo == NOXTLS_HASH_SHA_224) {
+            return noxtls_sha256_init(ctx, algo);
+        }
+#endif
+#if NOXTLS_FEATURE_SHA256
+        if (algo == NOXTLS_HASH_SHA_256) {
+            return noxtls_sha256_init(ctx, algo);
+        }
+#endif
+        return NOXTLS_RETURN_NOT_SUPPORTED;
+    }
+    if ((ctx->algo == NOXTLS_HASH_SHA_384) ||
+        (ctx->algo == NOXTLS_HASH_SHA_512) ||
+        (ctx->algo == NOXTLS_HASH_SHA_512_224) ||
+        (ctx->algo == NOXTLS_HASH_SHA_512_256)) {
+#if NOXTLS_FEATURE_SHA384
+        if (algo == NOXTLS_HASH_SHA_384) {
+            return noxtls_sha512_init(&ctx->u.sha512_ctx, algo);
+        }
+#endif
+#if NOXTLS_FEATURE_SHA512
+        if ((algo == NOXTLS_HASH_SHA_512) ||
+            (algo == NOXTLS_HASH_SHA_512_224) ||
+            (algo == NOXTLS_HASH_SHA_512_256)) {
+            return noxtls_sha512_init(&ctx->u.sha512_ctx, algo);
+        }
+#endif
+        return NOXTLS_RETURN_NOT_SUPPORTED;
+    }
+    if (ctx->algo == NOXTLS_HASH_SHA3_224) {
+#if NOXTLS_FEATURE_SHA3
+        return noxtls_sha3_224_init(&ctx->u.sha3_ctx);
+#else
+        return NOXTLS_RETURN_NOT_SUPPORTED;
+#endif
+    }
+    if (ctx->algo == NOXTLS_HASH_SHA3_256) {
+#if NOXTLS_FEATURE_SHA3
+        return noxtls_sha3_256_init(&ctx->u.sha3_ctx);
+#else
+        return NOXTLS_RETURN_NOT_SUPPORTED;
+#endif
+    }
+    if (ctx->algo == NOXTLS_HASH_SHA3_384) {
+#if NOXTLS_FEATURE_SHA3
+        return noxtls_sha3_384_init(&ctx->u.sha3_ctx);
+#else
+        return NOXTLS_RETURN_NOT_SUPPORTED;
+#endif
+    }
+    if (ctx->algo == NOXTLS_HASH_SHA3_512) {
+#if NOXTLS_FEATURE_SHA3
+        return noxtls_sha3_512_init(&ctx->u.sha3_ctx);
+#else
+        return NOXTLS_RETURN_NOT_SUPPORTED;
+#endif
+    }
+    if (ctx->algo == NOXTLS_HASH_RIPEMD160) {
+#if NOXTLS_FEATURE_RIPEMD160
+        return noxtls_ripemd160_init(ctx);
+#else
+        return NOXTLS_RETURN_NOT_SUPPORTED;
+#endif
+    }
+    if (ctx->algo == NOXTLS_HASH_BLAKE2S_256) {
+#if NOXTLS_FEATURE_BLAKE2
+        return noxtls_blake2s_256_init(&ctx->u.blake2_ctx);
+#else
+        return NOXTLS_RETURN_NOT_SUPPORTED;
+#endif
+    }
+    if (ctx->algo == NOXTLS_HASH_BLAKE2B_512) {
+#if NOXTLS_FEATURE_BLAKE2
+        return noxtls_blake2b_512_init(&ctx->u.blake2_ctx);
+#else
+        return NOXTLS_RETURN_NOT_SUPPORTED;
+#endif
+    }
+    return NOXTLS_RETURN_NOT_SUPPORTED;
+}
 /**
- * @brief Update SHA
- * 
- * @param ctx SHA context
- * @param data Data to update
- * @param len Length of data to update
- * @return int NOXTLS_RETURN_SUCCESS on success, NOXTLS_RETURN_NULL if ctx is NULL
+ * @brief Update SHA dispatcher
  */
-noxtls_return_t noxtls_sha_update(noxtls_sha_ctx_t * ctx, uint8_t * data, uint32_t len)
+noxtls_return_t noxtls_sha_update(noxtls_sha_ctx_t * ctx, const uint8_t * data, uint32_t len)
 {
-    if(ctx == NULL || data == NULL) {
+    if ((ctx == NULL) || (data == NULL)) {
         return NOXTLS_RETURN_NULL;
     }
 
-    switch(ctx->algo)
-    {
-        case NOXTLS_HASH_MD4:
+    if (ctx->algo == NOXTLS_HASH_MD4) {
 #if NOXTLS_FEATURE_MD4
-            return noxtls_md4_update(ctx, data, len);
+        return noxtls_md4_update(ctx, data, len);
 #else
-            return NOXTLS_RETURN_NOT_SUPPORTED;
+        return NOXTLS_RETURN_NOT_SUPPORTED;
 #endif
-        case NOXTLS_HASH_MD5:
-#if NOXTLS_FEATURE_MD5
-            return noxtls_md5_update(ctx, data, len);
-#else
-            return NOXTLS_RETURN_NOT_SUPPORTED;
-#endif
-        case NOXTLS_HASH_SHA1:
-#if NOXTLS_FEATURE_SHA1
-            return noxtls_sha1_update(ctx, data, len);
-#else
-            return NOXTLS_RETURN_NOT_SUPPORTED;
-#endif
-        case NOXTLS_HASH_SHA_224:
-        case NOXTLS_HASH_SHA_256:
-#if (NOXTLS_FEATURE_SHA224 || NOXTLS_FEATURE_SHA256)
-            return noxtls_sha256_update(ctx, data, len);
-#else
-            return NOXTLS_RETURN_NOT_SUPPORTED;
-#endif
-        case NOXTLS_HASH_SHA_384:
-        case NOXTLS_HASH_SHA_512:
-        case NOXTLS_HASH_SHA_512_224:
-        case NOXTLS_HASH_SHA_512_256:
-#if (NOXTLS_FEATURE_SHA384 || NOXTLS_FEATURE_SHA512)
-            return noxtls_sha512_update(&ctx->sha512_ctx, data, len);
-#else
-            return NOXTLS_RETURN_NOT_SUPPORTED;
-#endif
-        case NOXTLS_HASH_SHA3_224:
-        case NOXTLS_HASH_SHA3_256:
-        case NOXTLS_HASH_SHA3_384:
-        case NOXTLS_HASH_SHA3_512:
-#if NOXTLS_FEATURE_SHA3
-            return noxtls_sha3_update(&ctx->sha3_ctx, data, len);
-#else
-            return NOXTLS_RETURN_NOT_SUPPORTED;
-#endif
-        case NOXTLS_HASH_RIPEMD160:
-#if NOXTLS_FEATURE_RIPEMD160
-            return noxtls_ripemd160_update(ctx, data, len);
-#else
-            return NOXTLS_RETURN_NOT_SUPPORTED;
-#endif
-        case NOXTLS_HASH_BLAKE2S_256:
-        case NOXTLS_HASH_BLAKE2B_512:
-#if NOXTLS_FEATURE_BLAKE2
-            return noxtls_blake2_update(&ctx->blake2_ctx, data, len);
-#else
-            return NOXTLS_RETURN_NOT_SUPPORTED;
-#endif
-        default:
-            return NOXTLS_RETURN_NOT_SUPPORTED;
     }
+    if (ctx->algo == NOXTLS_HASH_MD5) {
+#if NOXTLS_FEATURE_MD5
+        return noxtls_md5_update(ctx, data, len);
+#else
+        return NOXTLS_RETURN_NOT_SUPPORTED;
+#endif
+    }
+    if (ctx->algo == NOXTLS_HASH_SHA1) {
+#if NOXTLS_FEATURE_SHA1
+        return noxtls_sha1_update(ctx, data, len);
+#else
+        return NOXTLS_RETURN_NOT_SUPPORTED;
+#endif
+    }
+    if ((ctx->algo == NOXTLS_HASH_SHA_224) || (ctx->algo == NOXTLS_HASH_SHA_256)) {
+#if (NOXTLS_FEATURE_SHA224 || NOXTLS_FEATURE_SHA256)
+        return noxtls_sha256_update(ctx, data, len);
+#else
+        return NOXTLS_RETURN_NOT_SUPPORTED;
+#endif
+    }
+    if ((ctx->algo == NOXTLS_HASH_SHA_384) ||
+        (ctx->algo == NOXTLS_HASH_SHA_512) ||
+        (ctx->algo == NOXTLS_HASH_SHA_512_224) ||
+        (ctx->algo == NOXTLS_HASH_SHA_512_256)) {
+#if (NOXTLS_FEATURE_SHA384 || NOXTLS_FEATURE_SHA512)
+        return noxtls_sha512_update(&ctx->u.sha512_ctx, data, len);
+#else
+        return NOXTLS_RETURN_NOT_SUPPORTED;
+#endif
+    }
+    if ((ctx->algo == NOXTLS_HASH_SHA3_224) ||
+        (ctx->algo == NOXTLS_HASH_SHA3_256) ||
+        (ctx->algo == NOXTLS_HASH_SHA3_384) ||
+        (ctx->algo == NOXTLS_HASH_SHA3_512)) {
+#if NOXTLS_FEATURE_SHA3
+        return noxtls_sha3_update(&ctx->u.sha3_ctx, data, len);
+#else
+        return NOXTLS_RETURN_NOT_SUPPORTED;
+#endif
+    }
+    if (ctx->algo == NOXTLS_HASH_RIPEMD160) {
+#if NOXTLS_FEATURE_RIPEMD160
+        return noxtls_ripemd160_update(ctx, data, len);
+#else
+        return NOXTLS_RETURN_NOT_SUPPORTED;
+#endif
+    }
+    if ((ctx->algo == NOXTLS_HASH_BLAKE2S_256) || (ctx->algo == NOXTLS_HASH_BLAKE2B_512)) {
+#if NOXTLS_FEATURE_BLAKE2
+        return noxtls_blake2_update(&ctx->u.blake2_ctx, data, len);
+#else
+        return NOXTLS_RETURN_NOT_SUPPORTED;
+#endif
+    }
+    return NOXTLS_RETURN_NOT_SUPPORTED;
 }
 
 /**
- * @brief Finish SHA
- * 
- * @param ctx SHA context
- * @param hash Hash to finish
- * @return int NOXTLS_RETURN_SUCCESS on success, NOXTLS_RETURN_NULL if ctx is NULL
+ * @brief Finish SHA dispatcher
  */
 noxtls_return_t noxtls_sha_finish(noxtls_sha_ctx_t * ctx, uint8_t * hash)
 {
-    if(ctx == NULL || hash == NULL) {
+    if ((ctx == NULL) || (hash == NULL)) {
         return NOXTLS_RETURN_NULL;
     }
 
-    switch(ctx->algo)
-    {
-        case NOXTLS_HASH_MD4:
+    if (ctx->algo == NOXTLS_HASH_MD4) {
 #if NOXTLS_FEATURE_MD4
-            return noxtls_md4_finish(ctx, hash);
+        return noxtls_md4_finish(ctx, hash);
 #else
-            return NOXTLS_RETURN_NOT_SUPPORTED;
+        return NOXTLS_RETURN_NOT_SUPPORTED;
 #endif
-        case NOXTLS_HASH_MD5:
-#if NOXTLS_FEATURE_MD5
-            return noxtls_md5_finish(ctx, hash);
-#else
-            return NOXTLS_RETURN_NOT_SUPPORTED;
-#endif
-        case NOXTLS_HASH_SHA1:
-#if NOXTLS_FEATURE_SHA1
-            return noxtls_sha1_finish(ctx, hash);
-#else
-            return NOXTLS_RETURN_NOT_SUPPORTED;
-#endif
-        case NOXTLS_HASH_SHA_224:
-        case NOXTLS_HASH_SHA_256:
-#if (NOXTLS_FEATURE_SHA224 || NOXTLS_FEATURE_SHA256)
-            return noxtls_sha256_finish(ctx, hash);
-#else
-            return NOXTLS_RETURN_NOT_SUPPORTED;
-#endif
-        case NOXTLS_HASH_SHA_384:
-        case NOXTLS_HASH_SHA_512:
-        case NOXTLS_HASH_SHA_512_224:
-        case NOXTLS_HASH_SHA_512_256:
-#if (NOXTLS_FEATURE_SHA384 || NOXTLS_FEATURE_SHA512)
-            return noxtls_sha512_finish(&ctx->sha512_ctx, hash);
-#else
-            return NOXTLS_RETURN_NOT_SUPPORTED;
-#endif
-        case NOXTLS_HASH_SHA3_224:
-        case NOXTLS_HASH_SHA3_256:
-        case NOXTLS_HASH_SHA3_384:
-        case NOXTLS_HASH_SHA3_512:
-#if NOXTLS_FEATURE_SHA3
-            return noxtls_sha3_finish(&ctx->sha3_ctx, hash);
-#else
-            return NOXTLS_RETURN_NOT_SUPPORTED;
-#endif
-        case NOXTLS_HASH_RIPEMD160:
-#if NOXTLS_FEATURE_RIPEMD160
-            return noxtls_ripemd160_finish(ctx, hash);
-#else
-            return NOXTLS_RETURN_NOT_SUPPORTED;
-#endif
-        case NOXTLS_HASH_BLAKE2S_256:
-        case NOXTLS_HASH_BLAKE2B_512:
-#if NOXTLS_FEATURE_BLAKE2
-            return noxtls_blake2_finish(&ctx->blake2_ctx, hash);
-#else
-            return NOXTLS_RETURN_NOT_SUPPORTED;
-#endif
-        default:
-            return NOXTLS_RETURN_NOT_SUPPORTED;
     }
+    if (ctx->algo == NOXTLS_HASH_MD5) {
+#if NOXTLS_FEATURE_MD5
+        return noxtls_md5_finish(ctx, hash);
+#else
+        return NOXTLS_RETURN_NOT_SUPPORTED;
+#endif
+    }
+    if (ctx->algo == NOXTLS_HASH_SHA1) {
+#if NOXTLS_FEATURE_SHA1
+        return noxtls_sha1_finish(ctx, hash);
+#else
+        return NOXTLS_RETURN_NOT_SUPPORTED;
+#endif
+    }
+    if ((ctx->algo == NOXTLS_HASH_SHA_224) || (ctx->algo == NOXTLS_HASH_SHA_256)) {
+#if (NOXTLS_FEATURE_SHA224 || NOXTLS_FEATURE_SHA256)
+        return noxtls_sha256_finish(ctx, hash);
+#else
+        return NOXTLS_RETURN_NOT_SUPPORTED;
+#endif
+    }
+    if ((ctx->algo == NOXTLS_HASH_SHA_384) ||
+        (ctx->algo == NOXTLS_HASH_SHA_512) ||
+        (ctx->algo == NOXTLS_HASH_SHA_512_224) ||
+        (ctx->algo == NOXTLS_HASH_SHA_512_256)) {
+#if (NOXTLS_FEATURE_SHA384 || NOXTLS_FEATURE_SHA512)
+        return noxtls_sha512_finish(&ctx->u.sha512_ctx, hash);
+#else
+        return NOXTLS_RETURN_NOT_SUPPORTED;
+#endif
+    }
+    if ((ctx->algo == NOXTLS_HASH_SHA3_224) ||
+        (ctx->algo == NOXTLS_HASH_SHA3_256) ||
+        (ctx->algo == NOXTLS_HASH_SHA3_384) ||
+        (ctx->algo == NOXTLS_HASH_SHA3_512)) {
+#if NOXTLS_FEATURE_SHA3
+        return noxtls_sha3_finish(&ctx->u.sha3_ctx, hash);
+#else
+        return NOXTLS_RETURN_NOT_SUPPORTED;
+#endif
+    }
+    if (ctx->algo == NOXTLS_HASH_RIPEMD160) {
+#if NOXTLS_FEATURE_RIPEMD160
+        return noxtls_ripemd160_finish(ctx, hash);
+#else
+        return NOXTLS_RETURN_NOT_SUPPORTED;
+#endif
+    }
+    if ((ctx->algo == NOXTLS_HASH_BLAKE2S_256) || (ctx->algo == NOXTLS_HASH_BLAKE2B_512)) {
+#if NOXTLS_FEATURE_BLAKE2
+        return noxtls_blake2_finish(&ctx->u.blake2_ctx, hash);
+#else
+        return NOXTLS_RETURN_NOT_SUPPORTED;
+#endif
+    }
+    return NOXTLS_RETURN_NOT_SUPPORTED;
+}
+
+/**
+ * @brief Copy a hash context (no pointers inside, so a structure copy is a clone)
+ */
+noxtls_return_t noxtls_sha_clone(noxtls_sha_ctx_t * dst, const noxtls_sha_ctx_t * src)
+{
+    if ((dst == NULL) || (src == NULL)) {
+        return NOXTLS_RETURN_NULL;
+    }
+    *dst = *src;
+    return NOXTLS_RETURN_SUCCESS;
 }

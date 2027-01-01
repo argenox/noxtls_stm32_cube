@@ -3,29 +3,29 @@
 * All rights reserved.
 * SPDX-License-Identifier: GPL-2.0-or-later OR NoxTLS-Commercial
 *
+*
 * This file is part of the NoxTLS Library.
 *
-* This program is free software: you can redistribute it and/or modify
-* it under the terms of the GNU General Public License as published by
-* the Free Software Foundation, either version 2 of the License, or
-* (at your option) any later version.
-*
-* Alternatively, this file may be used under the terms of a
-* commercial license from Argenox Technologies LLC.
+* Licensed under the GNU General Public License v2.0 or later,
+* or alternatively under a commercial license from
+* Argenox Technologies LLC.
 *
 * See the LICENSE file in the project root for full details.
 * CONTACT: info@argenox.com
 *
+*
 * File:    noxtls_des.h
 * Summary: Data Encryption Standard (DES) and Triple-DES (3DES) Algorithm
 *
-*/
+* The DES and 3DES Algorithms are broken and should not be used for new systems.
+*
+*****************************************************************************/
 
 /** @addtogroup noxtls_encryption */
 /** @{ */
 
-#ifndef _NOXTLS_DES_H_
-#define _NOXTLS_DES_H_
+#ifndef NOXTLS_DES_H_
+#define NOXTLS_DES_H_
 
 #include <stdint.h>
 #include "noxtls_common.h"
@@ -34,15 +34,14 @@
 extern "C" {
 #endif
 
-#define NOXTLS_DES_BLOCK_LENGTH  8
+#define NOXTLS_DES_BLOCK_LENGTH  8U
 #define NOXTLS_DES_KEY_LENGTH    8   /* 56-bit key in 8 bytes (parity bits in low bit of each byte) */
 #define NOXTLS_DES3_KEY_LENGTH   24  /* 168-bit key: K1||K2||K3 (each 8 bytes). 2-key: K1||K2||K1. */
 
-typedef enum {
-    NOXTLS_DES_56_BIT = 0,   /* Single DES: 8-byte key */
-    NOXTLS_DES3_2KEY  = 1,   /* 3DES with 2 keys: 16 bytes, used as K1,K2,K1 */
-    NOXTLS_DES3_3KEY  = 2,   /* 3DES with 3 keys: 24 bytes */
-} noxtls_des_type_t;
+typedef uint32_t noxtls_des_type_t;
+#define NOXTLS_DES_56_BIT ((noxtls_des_type_t)0U)  /* Single DES: 8-byte key */
+#define NOXTLS_DES3_2KEY  ((noxtls_des_type_t)1U)  /* 3DES with 2 keys: 16 bytes, used as K1,K2,K1 */
+#define NOXTLS_DES3_3KEY  ((noxtls_des_type_t)2U)  /* 3DES with 3 keys: 24 bytes */
 
 /**
  * @brief Encrypt a single 8-byte block with DES.
@@ -74,6 +73,7 @@ noxtls_return_t noxtls_des3_decrypt_block(const uint8_t *key, uint32_t key_len, 
 
 /**
  * @brief DES CBC encrypt. IV 8 bytes; data_len must be multiple of 8.
+ *        A NULL IV is rejected with NOXTLS_RETURN_NULL, as by the other CBC functions.
  */
 noxtls_return_t noxtls_des_encrypt_cbc(const uint8_t *key,
                     const uint8_t *data,
@@ -82,7 +82,7 @@ noxtls_return_t noxtls_des_encrypt_cbc(const uint8_t *key,
                     uint8_t *output);
 
 /**
- * @brief DES CBC decrypt.
+ * @brief DES CBC decrypt. A NULL IV returns NOXTLS_RETURN_NULL.
  */
 noxtls_return_t noxtls_des_decrypt_cbc(const uint8_t *key,
                     const uint8_t *data,
@@ -92,6 +92,7 @@ noxtls_return_t noxtls_des_decrypt_cbc(const uint8_t *key,
 
 /**
  * @brief 3DES CBC encrypt. key 16 or 24 bytes; IV 8 bytes; data_len multiple of 8.
+ *        A NULL IV returns NOXTLS_RETURN_NULL.
  */
 noxtls_return_t des3_encrypt_cbc(const uint8_t *key,
                      uint32_t key_len,
@@ -101,7 +102,7 @@ noxtls_return_t des3_encrypt_cbc(const uint8_t *key,
                      uint8_t *output);
 
 /**
- * @brief 3DES CBC decrypt.
+ * @brief 3DES CBC decrypt. A NULL IV returns NOXTLS_RETURN_NULL.
  */
 noxtls_return_t des3_decrypt_cbc(const uint8_t *key,
                      uint32_t key_len,
@@ -119,5 +120,5 @@ noxtls_return_t noxtls_des_self_test(void);
 }
 #endif
 
-#endif /* _NOXTLS_DES_H_ */
+#endif /* NOXTLS_DES_H_ */
 /** @} */

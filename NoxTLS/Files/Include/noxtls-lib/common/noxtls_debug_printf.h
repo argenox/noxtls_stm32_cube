@@ -4,46 +4,30 @@
 * SPDX-License-Identifier: GPL-2.0-or-later OR NoxTLS-Commercial
 *
 *
+* This file is part of the NoxTLS Library.
 *
-* NOTICE:  All information contained herein, source code, binaries and
-* derived works is, and remains
-* the property of Argenox Technologies and its suppliers,
-* if any.  The intellectual and technical concepts contained
-* herein are proprietary to Argenox Technologies
-* and its suppliers may be covered by U.S. and Foreign Patents,
-* patents in process, and are protected by trade secret or copyright law.
-* Dissemination of this information or reproduction of this material
-* is strictly forbidden unless prior written permission is obtained
-* from Argenox Technologies.
+* Licensed under the GNU General Public License v2.0 or later,
+* or alternatively under a commercial license from
+* Argenox Technologies LLC.
 *
-* THIS SOFTWARE IS PROVIDED BY ARGENOX "AS IS" AND
-* ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
-* WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
-* DISCLAIMED. IN NO EVENT SHALL ARGENOX TECHNOLOGIES LLC BE LIABLE FOR ANY
-* DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
-* (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
-* LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
-* ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
-* (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
-* SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-*
+* See the LICENSE file in the project root for full details.
 * CONTACT: info@argenox.com
-* 
+*
 *
 * File:    noxtls_debug_printf.h
-* Summary: NOXTLS debug printf abstraction layer
+* Summary: NoxTLS debug printf abstraction layer
 * Provides platform-independent printf functionality for debugging
 *
-*/
+*****************************************************************************/
 
 /** @addtogroup noxtls_common */
 /** @{ */
 
-#ifndef _NOXTLS_DEBUG_PRINTF_H_
-#define _NOXTLS_DEBUG_PRINTF_H_
+#ifndef NOXTLS_DEBUG_PRINTF_H_
+#define NOXTLS_DEBUG_PRINTF_H_
 
-#include <stdarg.h>
 #include <stddef.h>
+#include <stdint.h>
 #include "noxtls_config.h"
 
 #ifdef __cplusplus
@@ -62,28 +46,40 @@ extern "C" {
  * 
  * @return Number of characters printed, or negative value on error
  */
-int noxtls_debug_printf(const char *format, ...);
-
+#if defined(NOXTLS_DEBUG_PRINTF_STDIO) && (NOXTLS_DEBUG_PRINTF_STDIO != 0)
+/** @brief 1 when noxtls_debug_printf() is a real function (its arguments are evaluated). */
+#define NOXTLS_DEBUG_PRINTF_ENABLED 1
+int noxtls_debug_printf(const uint8_t *format, ...);
 /**
- * @brief Print formatted debug output with va_list (similar to vprintf)
- * 
- * This function is the va_list version of noxtls_debug_printf, useful for
- * creating wrapper functions.
- * 
- * @param[in] format Format string (same as printf)
- * @param[in] args Variable argument list
- * 
- * @return Number of characters printed, or negative value on error
+ * @brief Optional va_list debug printer (stdio backend only).
+ *
+ * Declared only when the stdio backend header support is enabled so library
+ * translation units do not pull in <stdarg.h> (MISRA 17.1).
  */
-int noxtls_debug_vprintf(const char *format, va_list args);
+#include <stdarg.h>
+int noxtls_debug_vprintf(const uint8_t *format, va_list args);
+#elif defined(NOXTLS_DEBUG_PRINTF_IMPLEMENTATION)
+#define NOXTLS_DEBUG_PRINTF_ENABLED 1
+int noxtls_debug_printf(const uint8_t *format, ...);
+#else
+/* Freestanding/MISRA stub builds: discard call-site string literals (Rule 7.4 vs Dir 1.1).
+ * The arguments are not evaluated, so values computed only for a debug print should be
+ * guarded with #if NOXTLS_DEBUG_PRINTF_ENABLED to avoid dead stores. */
+#define NOXTLS_DEBUG_PRINTF_ENABLED 0
+#define noxtls_debug_printf(...) (0)
+#endif
 
 /**
  * @brief Set runtime debug verbosity level for noxtls_debug_printf.
  *
  * Levels:
  *   0 = disabled
- *   1 = standard debug (suppresses very chatty TLS13 traces)
- *   2 = full debug output
+ *   1 = standard debug: drops [TLS13_DEBUG] lines (including their per-byte
+ *       continuation calls) and every bare hex-byte dump ("%02X" style
+ *       formats)
+ *   2 = full debug output, including public handshake message dumps. The
+ *       library does not print secrets or traffic keys at any level; use the
+ *       SSLKEYLOGFILE support for decrypting captures
  *
  * @param[in] level Debug level.
  */
@@ -105,12 +101,13 @@ unsigned char noxtls_debug_get_level(void);
  * @param[in] path Log file path to open in append mode, or NULL/empty to disable.
  * @return 0 on success, -1 on failure (e.g., file open error).
  */
-int noxtls_debug_set_log_file(const char *path);
+int noxtls_debug_set_log_file(const uint8_t *path);
 
 #ifdef __cplusplus
 }
 #endif
 
-#endif /* _NOXTLS_DEBUG_PRINTF_H_ */
+/** @} */
 
+#endif /* NOXTLS_DEBUG_PRINTF_H_ */
 

@@ -3,13 +3,25 @@
 * All rights reserved.
 * SPDX-License-Identifier: GPL-2.0-or-later OR NoxTLS-Commercial
 *
+*
+* This file is part of the NoxTLS Library.
+*
+* Licensed under the GNU General Public License v2.0 or later,
+* or alternatively under a commercial license from
+* Argenox Technologies LLC.
+*
+* See the LICENSE file in the project root for full details.
+* CONTACT: info@argenox.com
+*
+*
 * File:    noxtls_x448.h
 * Summary: X448 key agreement (Curve448, RFC 7748)
 *
-*/
+*
+*****************************************************************************/
 
-#ifndef _NOXTLS_X448_H_
-#define _NOXTLS_X448_H_
+#ifndef NOXTLS_X448_H_
+#define NOXTLS_X448_H_
 
 #include <stdint.h>
 
@@ -41,9 +53,8 @@ extern "C" {
 /**
  * @brief Clamp a 56-byte scalar for X448 in place (RFC 7748).
  * @param k Little-endian scalar buffer (`NOXTLS_X448_KEY_SIZE` bytes).
- * @return None.
  */
-void noxtls_x448_clamp_scalar(uint8_t k[NOXTLS_X448_KEY_SIZE]);
+void noxtls_x448_clamp_scalar(uint8_t *k);
 
 /**
  * @brief Compute public key from private key: X448(private_key, 5) (RFC 7748).
@@ -51,8 +62,8 @@ void noxtls_x448_clamp_scalar(uint8_t k[NOXTLS_X448_KEY_SIZE]);
  * @param public_key 56-byte little-endian public u-coordinate output.
  * @return `NOXTLS_RETURN_SUCCESS` on success, or another `noxtls_return_t` on failure.
  */
-noxtls_return_t noxtls_x448_public_key(const uint8_t private_key[NOXTLS_X448_KEY_SIZE],
-                                       uint8_t public_key[NOXTLS_X448_KEY_SIZE]);
+noxtls_return_t noxtls_x448_public_key(const uint8_t *private_key,
+                                       uint8_t *public_key);
 
 /**
  * @brief Compute shared secret: X448(private_key, peer_public_key) (RFC 7748).
@@ -61,9 +72,9 @@ noxtls_return_t noxtls_x448_public_key(const uint8_t private_key[NOXTLS_X448_KEY
  * @param shared_secret 56-byte little-endian shared secret output.
  * @return `NOXTLS_RETURN_SUCCESS` on success, or another `noxtls_return_t` on failure.
  */
-noxtls_return_t noxtls_x448_shared_secret(const uint8_t private_key[NOXTLS_X448_KEY_SIZE],
-                                          const uint8_t peer_public_key[NOXTLS_X448_KEY_SIZE],
-                                          uint8_t shared_secret[NOXTLS_X448_KEY_SIZE]);
+noxtls_return_t noxtls_x448_shared_secret(const uint8_t *private_key,
+                                          const uint8_t *peer_public_key,
+                                          uint8_t *shared_secret);
 
 /**
  * @brief Generate a random key pair (DRBG), clamp private key, derive public key.
@@ -71,11 +82,11 @@ noxtls_return_t noxtls_x448_shared_secret(const uint8_t private_key[NOXTLS_X448_
  * @param public_key Output 56-byte little-endian public key.
  * @return `NOXTLS_RETURN_SUCCESS` on success, or another `noxtls_return_t` on failure.
  */
-noxtls_return_t noxtls_x448_generate_key(uint8_t private_key[NOXTLS_X448_KEY_SIZE],
-                                         uint8_t public_key[NOXTLS_X448_KEY_SIZE]);
+noxtls_return_t noxtls_x448_generate_key(uint8_t *private_key,
+                                         uint8_t *public_key);
 
 #ifdef __cplusplus
 }
 #endif
 
-#endif /* _NOXTLS_X448_H_ */
+#endif /* NOXTLS_X448_H_ */

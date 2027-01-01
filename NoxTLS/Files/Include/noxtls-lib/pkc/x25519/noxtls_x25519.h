@@ -4,17 +4,28 @@
 * SPDX-License-Identifier: GPL-2.0-or-later OR NoxTLS-Commercial
 *
 *
+* This file is part of the NoxTLS Library.
+*
+* Licensed under the GNU General Public License v2.0 or later,
+* or alternatively under a commercial license from
+* Argenox Technologies LLC.
+*
+* See the LICENSE file in the project root for full details.
+* CONTACT: info@argenox.com
+*
 *
 * File:    noxtls_x25519.h
-* Summary: X25519 key agreement (Curve25519, RFC 7748)
+* Summary: X25519 key agreement (Curve25519, RFC 7748) definition
 *
-*/
+*
+*****************************************************************************/
 
-#ifndef _NOXTLS_X25519_H_
-#define _NOXTLS_X25519_H_
+#ifndef NOXTLS_X25519_H_
+#define NOXTLS_X25519_H_
 
 #include <stdint.h>
 
+#include "noxtls_accel_port.h"
 #include "noxtls_common.h"
 
 #ifdef __cplusplus
@@ -49,9 +60,8 @@ extern "C" {
 /**
  * @brief Clamp a 32-byte scalar for X25519 in place (RFC 7748).
  * @param k Little-endian scalar buffer (`NOXTLS_X25519_KEY_SIZE` bytes).
- * @return None.
  */
-void noxtls_x25519_clamp_scalar(uint8_t k[NOXTLS_X25519_KEY_SIZE]);
+void noxtls_x25519_clamp_scalar(uint8_t *k);
 
 /**
  * @brief Compute public key from private key: X25519(private_key, 9) (RFC 7748).
@@ -59,8 +69,8 @@ void noxtls_x25519_clamp_scalar(uint8_t k[NOXTLS_X25519_KEY_SIZE]);
  * @param public_key 32-byte little-endian public u-coordinate output.
  * @return `NOXTLS_RETURN_SUCCESS` on success, or another `noxtls_return_t` on failure.
  */
-noxtls_return_t noxtls_x25519_public_key(const uint8_t private_key[NOXTLS_X25519_KEY_SIZE],
-                                        uint8_t public_key[NOXTLS_X25519_KEY_SIZE]);
+noxtls_return_t noxtls_x25519_public_key(const uint8_t *private_key,
+                                        uint8_t *public_key);
 
 /**
  * @brief Compute shared secret: X25519(private_key, peer_public_key) (RFC 7748).
@@ -69,9 +79,9 @@ noxtls_return_t noxtls_x25519_public_key(const uint8_t private_key[NOXTLS_X25519
  * @param shared_secret 32-byte little-endian shared secret output.
  * @return `NOXTLS_RETURN_SUCCESS` on success, or another `noxtls_return_t` on failure.
  */
-noxtls_return_t noxtls_x25519_shared_secret(const uint8_t private_key[NOXTLS_X25519_KEY_SIZE],
-                                            const uint8_t peer_public_key[NOXTLS_X25519_KEY_SIZE],
-                                            uint8_t shared_secret[NOXTLS_X25519_KEY_SIZE]);
+noxtls_return_t noxtls_x25519_shared_secret(const uint8_t *private_key,
+                                            const uint8_t *peer_public_key,
+                                            uint8_t *shared_secret);
 
 /**
  * @brief Generate a random key pair (DRBG), clamp private key, derive public key.
@@ -79,11 +89,28 @@ noxtls_return_t noxtls_x25519_shared_secret(const uint8_t private_key[NOXTLS_X25
  * @param public_key Output 32-byte little-endian public key.
  * @return `NOXTLS_RETURN_SUCCESS` on success, or another `noxtls_return_t` on failure.
  */
-noxtls_return_t noxtls_x25519_generate_key(uint8_t private_key[NOXTLS_X25519_KEY_SIZE],
-                                           uint8_t public_key[NOXTLS_X25519_KEY_SIZE]);
+noxtls_return_t noxtls_x25519_generate_key(uint8_t *private_key,
+                                           uint8_t *public_key);
+
+#if NOXTLS_PORT_X25519_ACCEL
+/**
+ * @brief Optional platform hook: X25519 scalar multiplication out = scalar * u_coord (RFC 7748).
+ *
+ * Implemented by the selected accelerator port when NOXTLS_PORT_X25519_ACCEL is set.
+ *
+ * @param[in]  scalar  32-byte little-endian scalar.
+ * @param[in]  u_coord 32-byte little-endian u-coordinate.
+ * @param[out] out     32-byte little-endian result u-coordinate.
+ *
+ * @return NOXTLS_RETURN_SUCCESS or NOXTLS_RETURN_NOT_SUPPORTED to compute in software.
+ */
+noxtls_return_t noxtls_x25519_accel_port(const uint8_t scalar[NOXTLS_X25519_KEY_SIZE],
+                                         const uint8_t u_coord[NOXTLS_X25519_KEY_SIZE],
+                                         uint8_t out[NOXTLS_X25519_KEY_SIZE]);
+#endif /* NOXTLS_PORT_X25519_ACCEL */
 
 #ifdef __cplusplus
 }
 #endif
 
-#endif /* _NOXTLS_X25519_H_ */
+#endif /* NOXTLS_X25519_H_ */

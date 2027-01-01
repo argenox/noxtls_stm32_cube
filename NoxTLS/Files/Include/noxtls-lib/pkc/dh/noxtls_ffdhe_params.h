@@ -3,20 +3,37 @@
 * All rights reserved.
 * SPDX-License-Identifier: GPL-2.0-or-later OR NoxTLS-Commercial
 *
+*
+* This file is part of the NoxTLS Library.
+*
+* Licensed under the GNU General Public License v2.0 or later,
+* or alternatively under a commercial license from
+* Argenox Technologies LLC.
+*
+* See the LICENSE file in the project root for full details.
+* CONTACT: info@argenox.com
+*
+*
 * File:    noxtls_ffdhe_params.h
-* Summary: RFC 7919 FFDHE group parameters (p, g)
-*/
+* Summary: RFC 7919 FFDHE group parameters (p, g) Definitions
+*
+*
+*****************************************************************************/
 
-#ifndef _NOXTLS_FFDHE_PARAMS_H_
-#define _NOXTLS_FFDHE_PARAMS_H_
+#ifndef NOXTLS_FFDHE_PARAMS_H_
+#define NOXTLS_FFDHE_PARAMS_H_
 
 #include <stdint.h>
 
-#define NOXTLS_FFDHE2048_P_BYTES 256
-#define NOXTLS_FFDHE3072_P_BYTES 384
-#define NOXTLS_FFDHE4096_P_BYTES 512
-#define NOXTLS_FFDHE6144_P_BYTES 768
-#define NOXTLS_FFDHE8192_P_BYTES 1024
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define NOXTLS_FFDHE2048_P_BYTES 256U
+#define NOXTLS_FFDHE3072_P_BYTES 384U
+#define NOXTLS_FFDHE4096_P_BYTES 512U
+#define NOXTLS_FFDHE6144_P_BYTES 768U
+#define NOXTLS_FFDHE8192_P_BYTES 1024U
 
 /* Largest built-in FFDHE modulus (FFDHE8192); shared secrets and stack buffers sized to this. */
 #define NOXTLS_FFDHE_MAX_P_BYTES NOXTLS_FFDHE8192_P_BYTES
@@ -41,4 +58,8 @@ extern const uint8_t noxtls_ffdhe_g_4096[NOXTLS_FFDHE4096_P_BYTES];
 extern const uint8_t noxtls_ffdhe_g_6144[NOXTLS_FFDHE6144_P_BYTES];
 extern const uint8_t noxtls_ffdhe_g_8192[NOXTLS_FFDHE8192_P_BYTES];
 
-#endif /* _NOXTLS_FFDHE_PARAMS_H_ */
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* NOXTLS_FFDHE_PARAMS_H_ */

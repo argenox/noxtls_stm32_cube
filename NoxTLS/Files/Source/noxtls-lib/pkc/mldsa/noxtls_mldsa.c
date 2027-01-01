@@ -1,258 +1,619 @@
-﻿/****************************************************************************
+/*****************************************************************************
 * Copyright (c) [2019] - [2026], Argenox Technologies LLC
 * All rights reserved.
 * SPDX-License-Identifier: GPL-2.0-or-later OR NoxTLS-Commercial
 *
+*
+* This file is part of the NoxTLS Library.
+*
+* Licensed under the GNU General Public License v2.0 or later,
+* or alternatively under a commercial license from
+* Argenox Technologies LLC.
+*
+* See the LICENSE file in the project root for full details.
+* CONTACT: info@argenox.com
+*
+*
 * File:    noxtls_mldsa.c
-* Summary: In-house ML-DSA implementation backend.
-*/
+* Summary: ML-DSA (NIST FIPS 204) public API: pure ML-DSA with context strings,
+*          HashML-DSA over a caller-supplied digest, internal interface and
+*          workspace management.
+*
+*
+*****************************************************************************/
 
-#include <stddef.h>
 #include <stdint.h>
-#include <string.h>
+#include <stddef.h>
 
 #include "noxtls_mldsa.h"
+#include "noxtls_mldsa_internal.h"
+
+#if NOXTLS_FEATURE_ML_DSA
+
+#include "noxtls_ct.h"
+#include "noxtls_memory.h"
 #include "drbg/noxtls_drbg.h"
+#include "pkc/noxtls_pkc_rng.h"
+#if NOXTLS_FEATURE_KEYGEN_PCT
+#include "selftest/noxtls_pct.h"
+#endif
 
-/* Parameter-set cores are built as separate translation units with these symbol prefixes. */
-int noxtls_mldsa44_keypair_internal(uint8_t *pk, uint8_t *sk, const uint8_t *seed);
-int noxtls_mldsa65_keypair_internal(uint8_t *pk, uint8_t *sk, const uint8_t *seed);
-int noxtls_mldsa87_keypair_internal(uint8_t *pk, uint8_t *sk, const uint8_t *seed);
+/** Length of the DER-encoded hash OIDs 2.16.840.1.101.3.4.2.x. */
+#define MLDSA_PH_OID_LEN 11U
 
-int noxtls_mldsa44_signature_internal(uint8_t *sig, size_t *siglen,
-                                      const uint8_t *m, size_t mlen,
-                                      const uint8_t *pre, size_t prelen,
-                                      const uint8_t *rnd,
-                                      const uint8_t *sk,
-                                      int externalmu);
-int noxtls_mldsa65_signature_internal(uint8_t *sig, size_t *siglen,
-                                      const uint8_t *m, size_t mlen,
-                                      const uint8_t *pre, size_t prelen,
-                                      const uint8_t *rnd,
-                                      const uint8_t *sk,
-                                      int externalmu);
-int noxtls_mldsa87_signature_internal(uint8_t *sig, size_t *siglen,
-                                      const uint8_t *m, size_t mlen,
-                                      const uint8_t *pre, size_t prelen,
-                                      const uint8_t *rnd,
-                                      const uint8_t *sk,
-                                      int externalmu);
-int noxtls_mldsa44_signature_pre_hash_internal(uint8_t *sig, size_t *siglen,
-                                                const uint8_t *ph, size_t phlen,
-                                                const uint8_t *ctx, size_t ctxlen,
-                                                const uint8_t *rnd,
-                                                const uint8_t *sk,
-                                                int hashalg);
-int noxtls_mldsa65_signature_pre_hash_internal(uint8_t *sig, size_t *siglen,
-                                                const uint8_t *ph, size_t phlen,
-                                                const uint8_t *ctx, size_t ctxlen,
-                                                const uint8_t *rnd,
-                                                const uint8_t *sk,
-                                                int hashalg);
-int noxtls_mldsa87_signature_pre_hash_internal(uint8_t *sig, size_t *siglen,
-                                                const uint8_t *ph, size_t phlen,
-                                                const uint8_t *ctx, size_t ctxlen,
-                                                const uint8_t *rnd,
-                                                const uint8_t *sk,
-                                                int hashalg);
+/*
+ * NOXTLS_MLDSA_SIGN_CACHE
+ *
+ * Cache level used when a signing function allocates its own workspace (ws == NULL); if the
+ * allocation fails the next lower level is tried. A caller that passes its own workspace
+ * selects the level by its size (noxtls_mldsa_sign_workspace_len()).
+ *   0: minimum memory (7,168 / 9,216 / 11,264 bytes for ML-DSA-44 / -65 / -87). Every
+ *      rejection round expands the public matrix again and samples the mask twice.
+ *   1: the matrix is expanded once per signature and the mask sampled once per round
+ *      (27,648 / 45,056 / 75,776 bytes).
+ *   2: as 1, and NTT(s1), NTT(s2), NTT(t0) are computed once per signature
+ *      (39,936 / 62,464 / 99,328 bytes).
+ * The signature bytes are the same at every level.
+ *
+ * Default: 0
+ */
+#ifndef NOXTLS_MLDSA_SIGN_CACHE
+#define NOXTLS_MLDSA_SIGN_CACHE 0
+#endif
+#if (NOXTLS_MLDSA_SIGN_CACHE < 0) || (NOXTLS_MLDSA_SIGN_CACHE > 2)
+#error "NOXTLS_MLDSA_SIGN_CACHE must be 0, 1 or 2"
+#endif
 
-int noxtls_mldsa44_verify_internal(const uint8_t *sig, size_t siglen,
-                                   const uint8_t *m, size_t mlen,
-                                   const uint8_t *pre, size_t prelen,
-                                   const uint8_t *pk,
-                                   int externalmu);
-int noxtls_mldsa65_verify_internal(const uint8_t *sig, size_t siglen,
-                                   const uint8_t *m, size_t mlen,
-                                   const uint8_t *pre, size_t prelen,
-                                   const uint8_t *pk,
-                                   int externalmu);
-int noxtls_mldsa87_verify_internal(const uint8_t *sig, size_t siglen,
-                                   const uint8_t *m, size_t mlen,
-                                   const uint8_t *pre, size_t prelen,
-                                   const uint8_t *pk,
-                                   int externalmu);
-int noxtls_mldsa44_verify_pre_hash_internal(const uint8_t *sig, size_t siglen,
-                                            const uint8_t *ph, size_t phlen,
-                                            const uint8_t *ctx, size_t ctxlen,
-                                            const uint8_t *pk,
-                                            int hashalg);
-int noxtls_mldsa65_verify_pre_hash_internal(const uint8_t *sig, size_t siglen,
-                                            const uint8_t *ph, size_t phlen,
-                                            const uint8_t *ctx, size_t ctxlen,
-                                            const uint8_t *pk,
-                                            int hashalg);
-int noxtls_mldsa87_verify_pre_hash_internal(const uint8_t *sig, size_t siglen,
-                                            const uint8_t *ph, size_t phlen,
-                                            const uint8_t *ctx, size_t ctxlen,
-                                            const uint8_t *pk,
-                                            int hashalg);
+/** Operation selector for workspace sizing. */
+#define MLDSA_OP_KEYGEN 0U
+#define MLDSA_OP_SIGN   1U
+#define MLDSA_OP_VERIFY 2U
 
-static const uint8_t *g_mldsa_test_seed_seq = NULL;
-static uint32_t g_mldsa_test_seed_seq_len = 0u;
-static uint32_t g_mldsa_test_seed_seq_off = 0u;
-static uint8_t g_mldsa_test_pre[NOXTLS_MLDSA_TEST_OVERRIDE_PRE_LEN];
-static uint32_t g_mldsa_test_pre_len = 0u;
-static uint8_t g_mldsa_test_rnd[NOXTLS_MLDSA_RND_LEN];
-static uint8_t g_mldsa_test_rnd_set = 0u;
-static uint8_t g_mldsa_test_externalmu = 0u;
+/** Message description shared by the pure / pre-hash / internal entry points. */
+typedef struct
+{
+    uint32_t has_prefix;      /**< 1: M' = domain || len(ctx) || ctx || oid || msg */
+    uint8_t domain;           /**< 0 = pure ML-DSA, 1 = HashML-DSA */
+    const uint8_t *ctx;
+    uint32_t ctx_len;
+    const uint8_t *oid;       /**< NULL for pure ML-DSA */
+    const uint8_t *msg;
+    uint32_t msg_len;
+    uint32_t external_mu;     /**< 1: msg is the 64-byte mu itself */
+} mldsa_message_t;
 
 /**
- * @brief Resolve fixed key/signature sizes for an ML-DSA parameter set.
- * @param[in] param Parameter set selector (44/65/87).
- * @param[out] sizes Output structure populated on success.
- * @return NOXTLS_RETURN_SUCCESS on success.
- * @return NOXTLS_RETURN_NULL if sizes is NULL.
- * @return NOXTLS_RETURN_INVALID_PARAM if param is unsupported.
+ * @internal
+ * @brief Resolve the parameter set and its byte sizes.
+ * @param[in] param Parameter set.
+ * @param[out] sizes Output sizes.
+ * @return NOXTLS_RETURN_SUCCESS, NOXTLS_RETURN_NULL or NOXTLS_RETURN_INVALID_PARAM.
  */
 static noxtls_return_t mldsa_get_sizes(noxtls_mldsa_param_t param, mldsa_sizes_t *sizes)
 {
+    noxtls_mldsa_param_spec_t spec;
+    noxtls_return_t rc = NOXTLS_RETURN_FAILED;
+
     if(sizes == NULL) {
         return NOXTLS_RETURN_NULL;
     }
-    switch(param) {
-        case NOXTLS_MLDSA_44:
-            sizes->public_key_len = 1312u;
-            sizes->secret_key_len = 2560u;
-            sizes->signature_len = 2420u;
-            return NOXTLS_RETURN_SUCCESS;
-        case NOXTLS_MLDSA_65:
-            sizes->public_key_len = 1952u;
-            sizes->secret_key_len = 4032u;
-            sizes->signature_len = 3309u;
-            return NOXTLS_RETURN_SUCCESS;
-        case NOXTLS_MLDSA_87:
-            sizes->public_key_len = 2592u;
-            sizes->secret_key_len = 4896u;
-            sizes->signature_len = 4627u;
-            return NOXTLS_RETURN_SUCCESS;
-        default:
-            return NOXTLS_RETURN_INVALID_PARAM;
+    rc = noxtls_mldsa_internal_get_param_spec(param, &spec);
+    if(rc != NOXTLS_RETURN_SUCCESS) {
+        return rc;
     }
+    sizes->public_key_len = spec.public_key_len;
+    sizes->secret_key_len = spec.secret_key_len;
+    sizes->signature_len = spec.signature_len;
+    return NOXTLS_RETURN_SUCCESS;
 }
 
 /**
- * @brief Produce a 32-byte seed for ML-DSA key generation.
- * @param[out] out Output seed buffer (NOXTLS_MLDSA_SEED_LEN bytes).
- * @return NOXTLS_RETURN_SUCCESS on success.
- * @return Propagated DRBG error code on entropy/DRBG failure.
- */
-static noxtls_return_t mldsa_gen_seed32(uint8_t out[NOXTLS_MLDSA_SEED_LEN])
-{
-    if(g_mldsa_test_seed_seq != NULL &&
-       (g_mldsa_test_seed_seq_off + NOXTLS_MLDSA_SEED_LEN) <= g_mldsa_test_seed_seq_len) {
-        memcpy(out, g_mldsa_test_seed_seq + g_mldsa_test_seed_seq_off, NOXTLS_MLDSA_SEED_LEN);
-        g_mldsa_test_seed_seq_off += NOXTLS_MLDSA_SEED_LEN;
-        return NOXTLS_RETURN_SUCCESS;
-    }
-
-    {
-        drbg_state_t drbg;
-        noxtls_return_t rc = drbg_instantiate(&drbg, DRBG_AES256, NULL, 0, NULL, 0, NULL, 0);
-        if(rc != NOXTLS_RETURN_SUCCESS) {
-            return rc;
-        }
-        return drbg_generate(&drbg, out, NOXTLS_MLDSA_SEED_LEN * 8u, NULL, 0);
-    }
-}
-
-/**
- * @brief Random-byte callback used by ML-DSA core wrappers.
- * @param[out] out Destination buffer.
- * @param[in] outlen Number of bytes to generate.
- * @return 0 on success, -1 on failure.
- */
-int noxtls_mldsa_randombytes_internal(uint8_t *out, size_t outlen)
-{
-    size_t seq_off;
-    size_t seq_len;
-
-    if(out == NULL) {
-        return -1;
-    }
-
-    if(outlen > (size_t)UINT32_MAX) {
-        return -1;
-    }
-
-    seq_off = (size_t)g_mldsa_test_seed_seq_off;
-    seq_len = (size_t)g_mldsa_test_seed_seq_len;
-    if(g_mldsa_test_seed_seq != NULL) {
-        if(seq_off <= seq_len && outlen <= (seq_len - seq_off)) {
-            memcpy(out, g_mldsa_test_seed_seq + seq_off, outlen);
-            g_mldsa_test_seed_seq_off += (uint32_t)outlen;
-            return 0;
-        }
-    }
-
-    if(outlen > ((size_t)UINT32_MAX / 8u)) {
-        return -1;
-    }
-
-    {
-        drbg_state_t drbg;
-        if(drbg_instantiate(&drbg, DRBG_AES256, NULL, 0, NULL, 0, NULL, 0) != NOXTLS_RETURN_SUCCESS) {
-            return -1;
-        }
-        if(drbg_generate(&drbg, out, (uint32_t)outlen * 8u, NULL, 0) != NOXTLS_RETURN_SUCCESS) {
-            return -1;
-        }
-    }
-
-    return 0;
-}
-
-/**
- * @brief Get public key length for a given ML-DSA parameter set.
- * @param[in] param Parameter set selector.
- * @return Public key length in bytes, or 0 for invalid param.
+ * @brief Get the encoded public-key length (1312 / 1952 / 2592).
+ * @param[in] param Parameter set.
+ * @return Length in bytes, 0 for an unsupported parameter set.
  */
 uint32_t noxtls_mldsa_public_key_len(noxtls_mldsa_param_t param)
 {
     mldsa_sizes_t sizes;
-    return (mldsa_get_sizes(param, &sizes) == NOXTLS_RETURN_SUCCESS) ? sizes.public_key_len : 0u;
+    return (mldsa_get_sizes(param, &sizes) == NOXTLS_RETURN_SUCCESS) ? sizes.public_key_len : 0U;
 }
 
 /**
- * @brief Get secret key length for a given ML-DSA parameter set.
- * @param[in] param Parameter set selector.
- * @return Secret key length in bytes, or 0 for invalid param.
+ * @brief Get the encoded secret-key length (2560 / 4032 / 4896).
+ * @param[in] param Parameter set.
+ * @return Length in bytes, 0 for an unsupported parameter set.
  */
 uint32_t noxtls_mldsa_secret_key_len(noxtls_mldsa_param_t param)
 {
     mldsa_sizes_t sizes;
-    return (mldsa_get_sizes(param, &sizes) == NOXTLS_RETURN_SUCCESS) ? sizes.secret_key_len : 0u;
+    return (mldsa_get_sizes(param, &sizes) == NOXTLS_RETURN_SUCCESS) ? sizes.secret_key_len : 0U;
 }
 
 /**
- * @brief Get signature length for a given ML-DSA parameter set.
- * @param[in] param Parameter set selector.
- * @return Signature length in bytes, or 0 for invalid param.
+ * @brief Get the signature length (2420 / 3309 / 4627).
+ * @param[in] param Parameter set.
+ * @return Length in bytes, 0 for an unsupported parameter set.
  */
 uint32_t noxtls_mldsa_signature_len(noxtls_mldsa_param_t param)
 {
     mldsa_sizes_t sizes;
-    return (mldsa_get_sizes(param, &sizes) == NOXTLS_RETURN_SUCCESS) ? sizes.signature_len : 0u;
+    return (mldsa_get_sizes(param, &sizes) == NOXTLS_RETURN_SUCCESS) ? sizes.signature_len : 0U;
 }
 
 /**
- * @brief Install deterministic test-seed bytes consumed by keygen/sign helpers.
- * @param[in] bytes Seed byte stream source (may be NULL to disable).
- * @param[in] byte_len Length of @p bytes.
+ * @internal
+ * @brief Workspace bytes required by one operation.
+ * @param[in] spec Parameter set.
+ * @param[in] op MLDSA_OP_*.
+ * @return Size in bytes.
+ */
+static uint32_t mldsa_op_ws_len(const noxtls_mldsa_param_spec_t *spec, uint32_t op)
+{
+    if(op == MLDSA_OP_KEYGEN) {
+        return noxtls_mldsa_backend_keygen_ws_len(spec);
+    }
+    if(op == MLDSA_OP_SIGN) {
+        return noxtls_mldsa_backend_sign_ws_len(spec);
+    }
+    return noxtls_mldsa_backend_verify_ws_len(spec);
+}
+
+/**
+ * @brief Workspace size that satisfies every ML-DSA operation for a parameter set.
+ *
+ * Sign needs (k + 3) KiB, verify (l + 3) KiB and key generation 3 KiB.
+ *
+ * @param[in] param Parameter set.
+ * @return Size in bytes (7168 / 9216 / 11264), or 0 for an unsupported set.
+ */
+uint32_t noxtls_mldsa_workspace_len(noxtls_mldsa_param_t param)
+{
+    noxtls_mldsa_param_spec_t spec;
+
+    if(noxtls_mldsa_internal_get_param_spec(param, &spec) != NOXTLS_RETURN_SUCCESS) {
+        return 0U;
+    }
+    return mldsa_op_ws_len(&spec, MLDSA_OP_SIGN);
+}
+
+/**
+ * @brief Workspace size for signing at a cache level.
+ *
+ * @param[in] param Parameter set.
+ * @param[in] cache_level 0, 1 or 2 (see noxtls_mldsa.h).
+ * @return Size in bytes, or 0 for an unsupported set or level.
+ */
+uint32_t noxtls_mldsa_sign_workspace_len(noxtls_mldsa_param_t param, uint32_t cache_level)
+{
+    noxtls_mldsa_param_spec_t spec;
+
+    if(cache_level > 2U) {
+        return 0U;
+    }
+    if(noxtls_mldsa_internal_get_param_spec(param, &spec) != NOXTLS_RETURN_SUCCESS) {
+        return 0U;
+    }
+    return noxtls_mldsa_backend_sign_cache_ws_len(&spec, cache_level);
+}
+
+/**
+ * @internal
+ * @brief Workspace for signing: the caller's, or an allocated one.
+ *
+ * A caller workspace selects the highest cache level that fits in it (at least the minimum).
+ * Without a caller workspace the library allocates for level NOXTLS_MLDSA_SIGN_CACHE and
+ * falls back level by level when an allocation fails.
+ *
+ * @param[in] spec Parameter set.
+ * @param[in] ws Caller workspace or NULL.
+ * @param[in] ws_len Caller workspace length.
+ * @param[out] out Workspace pointer.
+ * @param[out] owned 1 when the workspace was allocated here.
+ * @param[out] used_len Bytes of the workspace that signing may write (wiped on release).
+ * @param[out] cache Cache level of the workspace (0, 1 or 2).
+ * @return As mldsa_ws_acquire.
+ */
+static noxtls_return_t mldsa_sign_ws_acquire(const noxtls_mldsa_param_spec_t *spec,
+                                             void *ws, uint32_t ws_len,
+                                             noxtls_mldsa_poly_t **out, uint32_t *owned,
+                                             uint32_t *used_len, uint32_t *cache)
+{
+    uint32_t level = 2U;
+
+    *owned = 0U;
+    *out = NULL;
+    *used_len = 0U;
+    *cache = 0U;
+    if(ws != NULL) {
+        if(ws_len < noxtls_mldsa_backend_sign_cache_ws_len(spec, 0U)) {
+            return NOXTLS_RETURN_INVALID_BLOCK_SIZE;
+        }
+        if((((uintptr_t)ws) & (uintptr_t)3U) != 0U) {
+            return NOXTLS_RETURN_INVALID_PARAM;
+        }
+        while(ws_len < noxtls_mldsa_backend_sign_cache_ws_len(spec, level)) {
+            level -= 1U;
+        }
+        *out = (noxtls_mldsa_poly_t *)ws;
+        *used_len = noxtls_mldsa_backend_sign_cache_ws_len(spec, level);
+        *cache = level;
+        return NOXTLS_RETURN_SUCCESS;
+    }
+    /*
+     * When ws == NULL, allocate the best signing cache level that fits in the heap
+     * (falling back level by level to level 0 on allocation failure):
+     *   - Explicit NOXTLS_MLDSA_SIGN_CACHE=1 or 2 starts at that level.
+     *   - Default NOXTLS_MLDSA_SIGN_CACHE=0 auto-selects level 2 -> 1 -> 0 unless
+     *     NOXTLS_MLDSA_SIGN_CACHE_MIN_RAM=1 is set (which forces level 0 only).
+     */
+#if (NOXTLS_MLDSA_SIGN_CACHE == 0) && (!defined(NOXTLS_MLDSA_SIGN_CACHE_MIN_RAM) || (NOXTLS_MLDSA_SIGN_CACHE_MIN_RAM == 0))
+    level = 2U;
+#else
+    level = (uint32_t)NOXTLS_MLDSA_SIGN_CACHE;
+#endif
+    for(;;) {
+        *used_len = noxtls_mldsa_backend_sign_cache_ws_len(spec, level);
+        *out = (noxtls_mldsa_poly_t *)NOXTLS_MALLOC((size_t)*used_len);
+        if((*out != NULL) || (level == 0U)) {
+            break;
+        }
+        level -= 1U;
+    }
+    if(*out == NULL) {
+        return NOXTLS_RETURN_NOT_ENOUGH_MEMORY;
+    }
+    *owned = 1U;
+    *cache = level;
+    return NOXTLS_RETURN_SUCCESS;
+}
+
+/**
+ * @internal
+ * @brief Use the caller workspace or allocate one.
+ * @param[in] spec Parameter set.
+ * @param[in] op MLDSA_OP_*.
+ * @param[in] ws Caller workspace or NULL.
+ * @param[in] ws_len Caller workspace length.
+ * @param[out] out Workspace pointer.
+ * @param[out] owned 1 when the workspace was allocated here.
+ * @return NOXTLS_RETURN_SUCCESS, NOXTLS_RETURN_INVALID_BLOCK_SIZE, NOXTLS_RETURN_INVALID_PARAM
+ *         (misaligned) or NOXTLS_RETURN_NOT_ENOUGH_MEMORY.
+ */
+static noxtls_return_t mldsa_ws_acquire(const noxtls_mldsa_param_spec_t *spec, uint32_t op,
+                                        void *ws, uint32_t ws_len,
+                                        noxtls_mldsa_poly_t **out, uint32_t *owned)
+{
+    uint32_t need = mldsa_op_ws_len(spec, op);
+
+    *owned = 0U;
+    *out = NULL;
+    if(ws != NULL) {
+        if(ws_len < need) {
+            return NOXTLS_RETURN_INVALID_BLOCK_SIZE;
+        }
+        if((((uintptr_t)ws) & (uintptr_t)3U) != 0U) {
+            return NOXTLS_RETURN_INVALID_PARAM;
+        }
+        *out = (noxtls_mldsa_poly_t *)ws;
+        return NOXTLS_RETURN_SUCCESS;
+    }
+    *out = (noxtls_mldsa_poly_t *)NOXTLS_MALLOC((size_t)need);
+    if(*out == NULL) {
+        return NOXTLS_RETURN_NOT_ENOUGH_MEMORY;
+    }
+    *owned = 1U;
+    return NOXTLS_RETURN_SUCCESS;
+}
+
+/**
+ * @internal
+ * @brief Wipe and (if owned) free a workspace.
+ * @param[in] spec Parameter set.
+ * @param[in] op MLDSA_OP_*.
+ * @param[in] ws Workspace.
+ * @param[in] owned 1 when allocated by mldsa_ws_acquire.
+ */
+static void mldsa_ws_release(const noxtls_mldsa_param_spec_t *spec, uint32_t op,
+                             noxtls_mldsa_poly_t *ws, uint32_t owned)
+{
+    if(ws != NULL) {
+        noxtls_secure_zero(ws, (size_t)mldsa_op_ws_len(spec, op));
+        if(owned != 0U) {
+            noxtls_free(ws);
+        }
+    }
+}
+
+/**
+ * @internal
+ * @brief Draw 32 bytes from a freshly instantiated CTR_DRBG.
+ * @param[out] out Output buffer.
+ * @return NOXTLS_RETURN_SUCCESS or the DRBG / entropy error.
+ */
+static noxtls_return_t mldsa_random32(uint8_t out[32])
+{
+    drbg_state_t drbg;
+    noxtls_return_t rc = drbg_instantiate(&drbg, DRBG_AES256, NULL, 0U, NULL, 0U, NULL, 0U);
+
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        rc = drbg_generate(&drbg, out, 32U * 8U, NULL, 0U);
+    }
+    noxtls_secure_zero(&drbg, sizeof(drbg));
+    return rc;
+}
+
+/**
+ * @internal
+ * @brief Map a pre-hash identifier to its DER OID and digest length.
+ * @param[in] ph Pre-hash identifier.
+ * @param[out] oid Output 11-byte OID.
+ * @param[out] digest_len Expected digest length.
+ * @return NOXTLS_RETURN_SUCCESS or NOXTLS_RETURN_INVALID_ALGORITHM.
+ */
+static noxtls_return_t mldsa_prehash_info(noxtls_mldsa_prehash_t ph,
+                                          uint8_t oid[MLDSA_PH_OID_LEN],
+                                          uint32_t *digest_len)
+{
+    static const uint8_t oid_prefix[MLDSA_PH_OID_LEN - 1U] = {
+        0x06U, 0x09U, 0x60U, 0x86U, 0x48U, 0x01U, 0x65U, 0x03U, 0x04U, 0x02U
+    };
+    uint8_t arc = 0U;
+    uint32_t len = 0U;
+
+    switch(ph) {
+        case NOXTLS_MLDSA_PH_SHA2_256:     arc = 0x01U; len = 32U; break;
+        case NOXTLS_MLDSA_PH_SHA2_384:     arc = 0x02U; len = 48U; break;
+        case NOXTLS_MLDSA_PH_SHA2_512:     arc = 0x03U; len = 64U; break;
+        case NOXTLS_MLDSA_PH_SHA2_224:     arc = 0x04U; len = 28U; break;
+        case NOXTLS_MLDSA_PH_SHA2_512_224: arc = 0x05U; len = 28U; break;
+        case NOXTLS_MLDSA_PH_SHA2_512_256: arc = 0x06U; len = 32U; break;
+        case NOXTLS_MLDSA_PH_SHA3_224:     arc = 0x07U; len = 28U; break;
+        case NOXTLS_MLDSA_PH_SHA3_256:     arc = 0x08U; len = 32U; break;
+        case NOXTLS_MLDSA_PH_SHA3_384:     arc = 0x09U; len = 48U; break;
+        case NOXTLS_MLDSA_PH_SHA3_512:     arc = 0x0AU; len = 64U; break;
+        case NOXTLS_MLDSA_PH_SHAKE128:     arc = 0x0BU; len = 32U; break;
+        case NOXTLS_MLDSA_PH_SHAKE256:     arc = 0x0CU; len = 64U; break;
+        default:
+            return NOXTLS_RETURN_INVALID_ALGORITHM;
+    }
+    noxtls_copy_u8(oid, MLDSA_PH_OID_LEN, oid_prefix, (size_t)(MLDSA_PH_OID_LEN - 1U));
+    oid[MLDSA_PH_OID_LEN - 1U] = arc;
+    *digest_len = len;
+    return NOXTLS_RETURN_SUCCESS;
+}
+
+/**
+ * @internal
+ * @brief mu = H(tr || M', 64) where M' is described by msg.
+ * @param[in] tr 64-byte public-key hash.
+ * @param[in] msg Message description.
+ * @param[out] mu Output message representative.
+ * @return NOXTLS_RETURN_SUCCESS or a SHAKE error.
+ */
+static noxtls_return_t mldsa_compute_mu(const uint8_t tr[NOXTLS_MLDSA_TRBYTES],
+                                        const mldsa_message_t *msg,
+                                        uint8_t mu[NOXTLS_MLDSA_MUBYTES])
+{
+    noxtls_sha3_ctx_t ctx;
+    uint8_t header[2];
+    noxtls_return_t rc = NOXTLS_RETURN_SUCCESS;
+
+    if(msg->external_mu != 0U) {
+        noxtls_copy_u8(mu, NOXTLS_MLDSA_MUBYTES, msg->msg, NOXTLS_MLDSA_MUBYTES);
+        return NOXTLS_RETURN_SUCCESS;
+    }
+    rc = noxtls_shake256_init(&ctx);
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        rc = noxtls_shake256_update(&ctx, tr, NOXTLS_MLDSA_TRBYTES);
+    }
+    if((rc == NOXTLS_RETURN_SUCCESS) && (msg->has_prefix != 0U)) {
+        header[0] = msg->domain;
+        header[1] = (uint8_t)msg->ctx_len;
+        rc = noxtls_shake256_update(&ctx, header, 2U);
+        if((rc == NOXTLS_RETURN_SUCCESS) && (msg->ctx_len > 0U)) {
+            rc = noxtls_shake256_update(&ctx, msg->ctx, msg->ctx_len);
+        }
+        if((rc == NOXTLS_RETURN_SUCCESS) && (msg->oid != NULL)) {
+            rc = noxtls_shake256_update(&ctx, msg->oid, MLDSA_PH_OID_LEN);
+        }
+    }
+    if((rc == NOXTLS_RETURN_SUCCESS) && (msg->msg_len > 0U)) {
+        rc = noxtls_shake256_update(&ctx, msg->msg, msg->msg_len);
+    }
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        rc = noxtls_shake256_final(&ctx);
+    }
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        rc = noxtls_shake256_squeeze(&ctx, mu, NOXTLS_MLDSA_MUBYTES);
+    }
+    noxtls_secure_zero(&ctx, sizeof(ctx));
+    return rc;
+}
+
+/**
+ * @internal
+ * @brief Common signing path.
+ * @param param Algorithm parameter set identifier.
+ * @param secret_key Secret key buffer.
+ * @param msg Input message buffer.
+ * @param rnd Rnd input.
+ * @param signature Signature buffer.
+ * @param signature_len Signature length in bytes.
+ * @param ws Scratch workspace buffer.
+ * @param ws_len Workspace buffer length in bytes.
+ * @return See noxtls_mldsa_sign_ex.
+ */
+static noxtls_return_t mldsa_sign_common(noxtls_mldsa_param_t param,
+                                         const uint8_t *secret_key,
+                                         const mldsa_message_t *msg,
+                                         const uint8_t *rnd,
+                                         uint8_t *signature,
+                                         uint32_t *signature_len,
+                                         void *ws, uint32_t ws_len)
+{
+    noxtls_mldsa_param_spec_t spec;
+    noxtls_mldsa_poly_t *work = NULL;
+    uint32_t owned = 0U;
+    uint32_t work_len = 0U;
+    uint32_t cache = 0U;
+    uint8_t mu[NOXTLS_MLDSA_MUBYTES];
+    uint8_t rnd_buf[NOXTLS_MLDSA_RND_LEN];
+    noxtls_return_t rc = NOXTLS_RETURN_FAILED;
+
+    if((secret_key == NULL) || (signature == NULL) || (signature_len == NULL)) {
+        return NOXTLS_RETURN_NULL;
+    }
+    if(noxtls_mldsa_internal_get_param_spec(param, &spec) != NOXTLS_RETURN_SUCCESS) {
+        return NOXTLS_RETURN_INVALID_PARAM;
+    }
+    if(*signature_len < spec.signature_len) {
+        return NOXTLS_RETURN_INVALID_PARAM;
+    }
+    if(rnd != NULL) {
+        noxtls_copy_u8(rnd_buf, sizeof(rnd_buf), rnd, NOXTLS_MLDSA_RND_LEN);
+        rc = NOXTLS_RETURN_SUCCESS;
+    } else {
+        rc = noxtls_pkc_rng_generate(NOXTLS_PKC_RNG_SLOT_ECDSA, rnd_buf, NOXTLS_MLDSA_RND_LEN * 8U);
+    }
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        rc = mldsa_compute_mu(&secret_key[2U * NOXTLS_MLDSA_SEEDBYTES], msg, mu);
+    }
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        rc = mldsa_sign_ws_acquire(&spec, ws, ws_len, &work, &owned, &work_len, &cache);
+    }
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        rc = noxtls_mldsa_backend_sign(&spec, secret_key, mu, rnd_buf, signature, work, cache);
+    }
+    if(work != NULL) {
+        /* The whole part that signing wrote: with the cache it includes the mask vector. */
+        noxtls_secure_zero(work, (size_t)work_len);
+        if(owned != 0U) {
+            noxtls_free(work);
+        }
+    }
+    noxtls_secure_zero(mu, sizeof(mu));
+    noxtls_secure_zero(rnd_buf, sizeof(rnd_buf));
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        *signature_len = spec.signature_len;
+    }
+    return rc;
+}
+
+/**
+ * @internal
+ * @brief Common verification path.
+ * @param param Algorithm parameter set identifier.
+ * @param public_key Public key buffer.
+ * @param msg Input message buffer.
+ * @param signature Signature buffer.
+ * @param signature_len Signature length in bytes.
+ * @param ws Scratch workspace buffer.
+ * @param ws_len Workspace buffer length in bytes.
+ * @return See noxtls_mldsa_verify_ex.
+ */
+static noxtls_return_t mldsa_verify_common(noxtls_mldsa_param_t param,
+                                           const uint8_t *public_key,
+                                           const mldsa_message_t *msg,
+                                           const uint8_t *signature,
+                                           uint32_t signature_len,
+                                           void *ws, uint32_t ws_len)
+{
+    noxtls_mldsa_param_spec_t spec;
+    noxtls_mldsa_poly_t *work = NULL;
+    uint32_t owned = 0U;
+    uint8_t tr[NOXTLS_MLDSA_TRBYTES];
+    uint8_t mu[NOXTLS_MLDSA_MUBYTES];
+    noxtls_return_t rc = NOXTLS_RETURN_FAILED;
+
+    if((public_key == NULL) || (signature == NULL)) {
+        return NOXTLS_RETURN_NULL;
+    }
+    if(noxtls_mldsa_internal_get_param_spec(param, &spec) != NOXTLS_RETURN_SUCCESS) {
+        return NOXTLS_RETURN_INVALID_PARAM;
+    }
+    if(signature_len != spec.signature_len) {
+        return NOXTLS_RETURN_INVALID_PARAM;
+    }
+    rc = noxtls_mldsa_shake256(tr, NOXTLS_MLDSA_TRBYTES, public_key, spec.public_key_len, NULL, 0U);
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        rc = mldsa_compute_mu(tr, msg, mu);
+    }
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        rc = mldsa_ws_acquire(&spec, MLDSA_OP_VERIFY, ws, ws_len, &work, &owned);
+    }
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        rc = noxtls_mldsa_backend_verify(&spec, public_key, mu, signature, work);
+    }
+    mldsa_ws_release(&spec, MLDSA_OP_VERIFY, work, owned);
+    return rc;
+}
+
+/**
+ * @internal
+ * @brief Validate (msg, ctx) arguments and fill a pure / pre-hash message description.
+ * @param m M parameter.
+ * @param domain Domain parameter.
+ * @param oid OID input.
+ * @param msg Input message buffer.
+ * @param msg_len Input message length in bytes.
+ * @param ctx Operation context.
+ * @param ctx_len Ctx len in bytes.
+ * @return NOXTLS_RETURN_SUCCESS, NOXTLS_RETURN_NULL or NOXTLS_RETURN_INVALID_PARAM.
+ */
+static noxtls_return_t mldsa_message_init(mldsa_message_t *m,
+                                          uint8_t domain,
+                                          const uint8_t *oid,
+                                          const uint8_t *msg, uint32_t msg_len,
+                                          const uint8_t *ctx, uint32_t ctx_len)
+{
+    if((msg == NULL) && (msg_len != 0U)) {
+        return NOXTLS_RETURN_NULL;
+    }
+    if((ctx == NULL) && (ctx_len != 0U)) {
+        return NOXTLS_RETURN_NULL;
+    }
+    if(ctx_len > NOXTLS_MLDSA_MAX_CONTEXT_LEN) {
+        return NOXTLS_RETURN_INVALID_PARAM;
+    }
+    m->has_prefix = 1U;
+    m->domain = domain;
+    m->ctx = ctx;
+    m->ctx_len = ctx_len;
+    m->oid = oid;
+    m->msg = msg;
+    m->msg_len = msg_len;
+    m->external_mu = 0U;
+    return NOXTLS_RETURN_SUCCESS;
+}
+
+/**
+ * @brief Legacy test hook; intentionally a no-op.
+ *
+ * Deterministic key generation is available through noxtls_mldsa_keygen_ex()
+ * with an explicit seed, so no global state is consulted by key generation.
+ *
+ * @param[in] bytes Ignored.
+ * @param[in] byte_len Ignored.
  */
 void noxtls_mldsa_set_test_seed_sequence(const uint8_t *bytes, uint32_t byte_len)
 {
-    g_mldsa_test_seed_seq = bytes;
-    g_mldsa_test_seed_seq_len = byte_len;
-    g_mldsa_test_seed_seq_off = 0u;
+    (void)bytes;
+    (void)byte_len;
 }
 
 /**
- * @brief Configure test-only signing overrides for pre/domain bytes, rnd, and externalmu mode.
- * @param[in] pre Optional pre/domain override blob.
- * @param[in] pre_len Length of @p pre.
- * @param[in] rnd Optional deterministic random bytes (must be NOXTLS_MLDSA_RND_LEN).
- * @param[in] rnd_len Length of @p rnd.
- * @param[in] externalmu Non-zero to force externalmu path in test mode.
+ * @brief Legacy test hook; intentionally a no-op.
+ *
+ * Signing never consults global overrides (they could silently weaken
+ * production signatures). Use noxtls_mldsa_sign_ex() (context and rnd),
+ * noxtls_mldsa_hash_sign_ex() or noxtls_mldsa_sign_internal() (M' / external
+ * mu) for vector harnesses.
+ *
+ * @param[in] pre Ignored.
+ * @param[in] pre_len Ignored.
+ * @param[in] rnd Ignored.
+ * @param[in] rnd_len Ignored.
+ * @param[in] externalmu Ignored.
  */
 void noxtls_mldsa_set_test_signing_overrides(const uint8_t *pre,
                                              uint32_t pre_len,
@@ -260,75 +621,131 @@ void noxtls_mldsa_set_test_signing_overrides(const uint8_t *pre,
                                              uint32_t rnd_len,
                                              uint8_t externalmu)
 {
-    if(pre != NULL && pre_len <= sizeof(g_mldsa_test_pre)) {
-        memcpy(g_mldsa_test_pre, pre, pre_len);
-        g_mldsa_test_pre_len = pre_len;
-    } else {
-        g_mldsa_test_pre_len = 0u;
-    }
-    if(rnd != NULL && rnd_len == sizeof(g_mldsa_test_rnd)) {
-        memcpy(g_mldsa_test_rnd, rnd, sizeof(g_mldsa_test_rnd));
-        g_mldsa_test_rnd_set = 1u;
-    } else {
-        g_mldsa_test_rnd_set = 0u;
-    }
-    g_mldsa_test_externalmu = externalmu ? 1u : 0u;
+    (void)pre;
+    (void)pre_len;
+    (void)rnd;
+    (void)rnd_len;
+    (void)externalmu;
 }
 
 /**
- * @brief Generate ML-DSA key pair for the requested parameter set.
- * @param[in] param Parameter set selector (44/65/87).
- * @param[out] public_key Output public key buffer (use noxtls_mldsa_public_key_len()).
- * @param[out] secret_key Output secret key buffer (use noxtls_mldsa_secret_key_len()).
- * @return NOXTLS_RETURN_SUCCESS on success.
- * @return NOXTLS_RETURN_NULL if output pointers are NULL.
- * @return NOXTLS_RETURN_INVALID_PARAM if param is unsupported.
- * @return NOXTLS_RETURN_FAILED if key generation fails in the ML-DSA core.
+ * @brief ML-DSA.KeyGen with an optional explicit seed and caller workspace.
+ *
+ * @param[in] param Parameter set.
+ * @param[in] seed 32-byte seed xi (KeyGen_internal), or NULL to draw it from the DRBG.
+ * @param[out] public_key Public key (noxtls_mldsa_public_key_len bytes).
+ * @param[out] secret_key Secret key (noxtls_mldsa_secret_key_len bytes).
+ * @param[in] ws Workspace (>= 3 KiB, 4-byte aligned) or NULL to allocate internally.
+ * @param[in] ws_len Workspace length in bytes.
+ * @return NOXTLS_RETURN_SUCCESS, NOXTLS_RETURN_NULL, NOXTLS_RETURN_INVALID_PARAM,
+ *         NOXTLS_RETURN_INVALID_BLOCK_SIZE, NOXTLS_RETURN_NOT_ENOUGH_MEMORY or a DRBG error.
+ */
+noxtls_return_t noxtls_mldsa_keygen_ex(noxtls_mldsa_param_t param,
+                                       const uint8_t *seed,
+                                       uint8_t *public_key,
+                                       uint8_t *secret_key,
+                                       void *ws,
+                                       uint32_t ws_len)
+{
+    noxtls_mldsa_param_spec_t spec;
+    noxtls_mldsa_poly_t *work = NULL;
+    uint32_t owned = 0U;
+    uint8_t xi[NOXTLS_MLDSA_SEEDBYTES];
+    noxtls_return_t rc = NOXTLS_RETURN_FAILED;
+
+    if((public_key == NULL) || (secret_key == NULL)) {
+        return NOXTLS_RETURN_NULL;
+    }
+    if(noxtls_mldsa_internal_get_param_spec(param, &spec) != NOXTLS_RETURN_SUCCESS) {
+        return NOXTLS_RETURN_INVALID_PARAM;
+    }
+    if(seed != NULL) {
+        noxtls_copy_u8(xi, sizeof(xi), seed, NOXTLS_MLDSA_SEEDBYTES);
+        rc = NOXTLS_RETURN_SUCCESS;
+    } else {
+        rc = mldsa_random32(xi);
+    }
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        rc = mldsa_ws_acquire(&spec, MLDSA_OP_KEYGEN, ws, ws_len, &work, &owned);
+    }
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        rc = noxtls_mldsa_backend_keygen(&spec, xi, public_key, secret_key, work);
+    }
+    mldsa_ws_release(&spec, MLDSA_OP_KEYGEN, work, owned);
+    noxtls_secure_zero(xi, sizeof(xi));
+#if NOXTLS_FEATURE_KEYGEN_PCT
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        rc = noxtls_pct_mldsa(param, public_key, secret_key, ws, ws_len);
+    }
+#endif
+    if(rc != NOXTLS_RETURN_SUCCESS) {
+        noxtls_secure_zero(secret_key, spec.secret_key_len);
+    }
+    return rc;
+}
+
+/**
+ * @brief Generate an ML-DSA key pair with a DRBG-derived seed.
+ *
+ * @param[in] param Parameter set.
+ * @param[out] public_key Public key buffer.
+ * @param[out] secret_key Secret key buffer.
+ * @return See noxtls_mldsa_keygen_ex.
  */
 noxtls_return_t noxtls_mldsa_keygen(noxtls_mldsa_param_t param, uint8_t *public_key, uint8_t *secret_key)
 {
-    uint8_t seed[NOXTLS_MLDSA_SEED_LEN];
-    noxtls_return_t rc;
-    int noxtls_mld_rc;
-
-    if(public_key == NULL || secret_key == NULL) {
-        return NOXTLS_RETURN_NULL;
-    }
-
-    rc = mldsa_gen_seed32(seed);
-    if(rc != NOXTLS_RETURN_SUCCESS) {
-        return rc;
-    }
-
-    switch(param) {
-        case NOXTLS_MLDSA_44:
-            noxtls_mld_rc = noxtls_mldsa44_keypair_internal(public_key, secret_key, seed);
-            break;
-        case NOXTLS_MLDSA_65:
-            noxtls_mld_rc = noxtls_mldsa65_keypair_internal(public_key, secret_key, seed);
-            break;
-        case NOXTLS_MLDSA_87:
-            noxtls_mld_rc = noxtls_mldsa87_keypair_internal(public_key, secret_key, seed);
-            break;
-        default:
-            return NOXTLS_RETURN_INVALID_PARAM;
-    }
-
-    return (noxtls_mld_rc == 0) ? NOXTLS_RETURN_SUCCESS : NOXTLS_RETURN_FAILED;
+    return noxtls_mldsa_keygen_ex(param, NULL, public_key, secret_key, NULL, 0U);
 }
 
 /**
- * @brief Sign a noxtls_message with ML-DSA for the selected parameter set.
- * @param[in] param Parameter set selector (44/65/87).
- * @param[in] secret_key Secret key bytes.
- * @param[in] noxtls_message Message bytes to sign.
- * @param[in] message_len Length of @p noxtls_message in bytes.
- * @param[out] signature Output signature buffer.
- * @param[in,out] signature_len Input capacity of @p signature; output actual signature size on success.
- * @return NOXTLS_RETURN_SUCCESS on success.
- * @return NOXTLS_RETURN_NULL if required pointers are NULL.
- * @return NOXTLS_RETURN_INVALID_PARAM if param is unsupported.
- * @return NOXTLS_RETURN_FAILED on backend failure or insufficient output buffer size.
+ * @brief ML-DSA.Sign (pure) with context string, optional rnd and caller workspace.
+ *
+ * @param[in] param Parameter set.
+ * @param[in] secret_key Encoded secret key.
+ * @param[in] message Message (may be NULL when message_len is 0).
+ * @param[in] message_len Message length.
+ * @param[in] ctx Context string (may be NULL when ctx_len is 0).
+ * @param[in] ctx_len Context length (<= 255).
+ * @param[in] rnd 32-byte randomness; NULL = hedged (DRBG); 32 zero bytes = deterministic variant.
+ * @param[out] signature Signature buffer.
+ * @param[in,out] signature_len In: capacity; out: noxtls_mldsa_signature_len().
+ * @param[in] ws Workspace (noxtls_mldsa_workspace_len bytes, 4-byte aligned) or NULL.
+ * @param[in] ws_len Workspace length.
+ * @return NOXTLS_RETURN_SUCCESS, NOXTLS_RETURN_NULL, NOXTLS_RETURN_INVALID_PARAM,
+ *         NOXTLS_RETURN_INVALID_BLOCK_SIZE, NOXTLS_RETURN_NOT_ENOUGH_MEMORY,
+ *         NOXTLS_RETURN_FAILED or a DRBG error.
+ */
+noxtls_return_t noxtls_mldsa_sign_ex(noxtls_mldsa_param_t param,
+                                     const uint8_t *secret_key,
+                                     const uint8_t *message,
+                                     uint32_t message_len,
+                                     const uint8_t *ctx,
+                                     uint32_t ctx_len,
+                                     const uint8_t *rnd,
+                                     uint8_t *signature,
+                                     uint32_t *signature_len,
+                                     void *ws,
+                                     uint32_t ws_len)
+{
+    mldsa_message_t m;
+    noxtls_return_t rc = mldsa_message_init(&m, 0U, NULL, message, message_len, ctx, ctx_len);
+
+    if(rc != NOXTLS_RETURN_SUCCESS) {
+        return rc;
+    }
+    return mldsa_sign_common(param, secret_key, &m, rnd, signature, signature_len, ws, ws_len);
+}
+
+/**
+ * @brief Sign with pure ML-DSA, empty context and hedged randomness.
+ *
+ * @param[in] param Parameter set.
+ * @param[in] secret_key Encoded secret key.
+ * @param[in] noxtls_message Message.
+ * @param[in] message_len Message length.
+ * @param[out] signature Signature buffer.
+ * @param[in,out] signature_len In: capacity; out: signature length.
+ * @return See noxtls_mldsa_sign_ex.
  */
 noxtls_return_t noxtls_mldsa_sign(noxtls_mldsa_param_t param,
                                   const uint8_t *secret_key,
@@ -337,144 +754,56 @@ noxtls_return_t noxtls_mldsa_sign(noxtls_mldsa_param_t param,
                                   uint8_t *signature,
                                   uint32_t *signature_len)
 {
-    static const uint8_t pre_prefix[2] = { 0x00u, 0x00u };
-    static const uint8_t zero_ctx[1] = { 0u };
-    uint8_t pre_local[NOXTLS_MLDSA_PURE_PRE_LEN];
-    uint8_t rnd[NOXTLS_MLDSA_RND_LEN];
-    const uint8_t *pre = pre_prefix;
-    size_t pre_len = sizeof(pre_prefix);
-    const uint8_t *ctx = zero_ctx;
-    size_t ctx_len = 0u;
-    uint8_t mode = 0u;
-    int hashalg = 0;
-    int externalmu = 0;
-    size_t noxtls_mld_sig_len;
-    uint32_t needed;
-    int noxtls_mld_rc;
-
-    if(secret_key == NULL || noxtls_message == NULL || signature == NULL || signature_len == NULL) {
-        return NOXTLS_RETURN_NULL;
-    }
-
-    needed = noxtls_mldsa_signature_len(param);
-    if(needed == 0u) {
-        return NOXTLS_RETURN_INVALID_PARAM;
-    }
-
-    if(*signature_len < needed) {
-        *signature_len = needed;
-        return NOXTLS_RETURN_FAILED;
-    }
-
-    if(g_mldsa_test_pre_len >= 2u) {
-        if(g_mldsa_test_pre_len >= 3u) {
-            mode = g_mldsa_test_pre[0];
-            hashalg = (int)g_mldsa_test_pre[1];
-            ctx_len = (size_t)g_mldsa_test_pre[2];
-            if(ctx_len > 0u && (3u + ctx_len) <= g_mldsa_test_pre_len) {
-                ctx = g_mldsa_test_pre + 3u;
-            } else {
-                ctx = zero_ctx;
-                ctx_len = 0u;
-            }
-        } else {
-            /* Backward-compatible format: [mode, ctxlen, ctx...] */
-            mode = g_mldsa_test_pre[0];
-            hashalg = 0;
-            ctx_len = (size_t)g_mldsa_test_pre[1];
-            if(ctx_len > 0u && (2u + ctx_len) <= g_mldsa_test_pre_len) {
-                ctx = g_mldsa_test_pre + 2u;
-            } else {
-                ctx = zero_ctx;
-                ctx_len = 0u;
-            }
-        }
-        if(mode == 0u) {
-            pre = pre_prefix;
-            pre_len = sizeof(pre_prefix);
-            if(ctx_len <= 255u) {
-                pre_local[0] = 0u;
-                pre_local[1] = (uint8_t)ctx_len;
-                if(ctx_len > 0u) {
-                    memcpy(pre_local + 2u, ctx, ctx_len);
-                }
-                pre = pre_local;
-                pre_len = ctx_len + 2u;
-            }
-        }
-    }
-    externalmu = g_mldsa_test_externalmu ? 1 : 0;
-    if(g_mldsa_test_rnd_set) {
-        memcpy(rnd, g_mldsa_test_rnd, sizeof(rnd));
-    } else {
-        memset(rnd, 0, sizeof(rnd));
-    }
-    noxtls_mld_sig_len = (size_t)needed;
-
-    switch(param) {
-        case NOXTLS_MLDSA_44:
-            if(mode == 1u && externalmu == 0) {
-                noxtls_mld_rc = noxtls_mldsa44_signature_pre_hash_internal(signature, &noxtls_mld_sig_len,
-                                                                    noxtls_message, (size_t)message_len,
-                                                                    ctx, ctx_len,
-                                                                    rnd, secret_key, hashalg);
-            } else {
-                noxtls_mld_rc = noxtls_mldsa44_signature_internal(signature, &noxtls_mld_sig_len,
-                                                           noxtls_message, (size_t)message_len,
-                                                           pre, pre_len,
-                                                           rnd, secret_key, externalmu);
-            }
-            break;
-        case NOXTLS_MLDSA_65:
-            if(mode == 1u && externalmu == 0) {
-                noxtls_mld_rc = noxtls_mldsa65_signature_pre_hash_internal(signature, &noxtls_mld_sig_len,
-                                                                    noxtls_message, (size_t)message_len,
-                                                                    ctx, ctx_len,
-                                                                    rnd, secret_key, hashalg);
-            } else {
-                noxtls_mld_rc = noxtls_mldsa65_signature_internal(signature, &noxtls_mld_sig_len,
-                                                           noxtls_message, (size_t)message_len,
-                                                           pre, pre_len,
-                                                           rnd, secret_key, externalmu);
-            }
-            break;
-        case NOXTLS_MLDSA_87:
-            if(mode == 1u && externalmu == 0) {
-                noxtls_mld_rc = noxtls_mldsa87_signature_pre_hash_internal(signature, &noxtls_mld_sig_len,
-                                                                    noxtls_message, (size_t)message_len,
-                                                                    ctx, ctx_len,
-                                                                    rnd, secret_key, hashalg);
-            } else {
-                noxtls_mld_rc = noxtls_mldsa87_signature_internal(signature, &noxtls_mld_sig_len,
-                                                           noxtls_message, (size_t)message_len,
-                                                           pre, pre_len,
-                                                           rnd, secret_key, externalmu);
-            }
-            break;
-        default:
-            return NOXTLS_RETURN_INVALID_PARAM;
-    }
-
-    if(noxtls_mld_rc != 0) {
-        return NOXTLS_RETURN_FAILED;
-    }
-
-    *signature_len = (uint32_t)noxtls_mld_sig_len;
-    return NOXTLS_RETURN_SUCCESS;
+    return noxtls_mldsa_sign_ex(param, secret_key, noxtls_message, message_len, NULL, 0U, NULL,
+                                signature, signature_len, NULL, 0U);
 }
 
 /**
- * @brief Verify an ML-DSA signature for the selected parameter set.
- * @param[in] param Parameter set selector (44/65/87).
- * @param[in] public_key Public key bytes.
- * @param[in] noxtls_message Signed noxtls_message bytes.
- * @param[in] message_len Length of @p noxtls_message in bytes.
- * @param[in] signature Signature bytes to validate.
- * @param[in] signature_len Length of @p signature in bytes.
- * @return NOXTLS_RETURN_SUCCESS if signature is valid.
- * @return NOXTLS_RETURN_NULL if required pointers are NULL.
- * @return NOXTLS_RETURN_INVALID_PARAM if param is unsupported.
- * @return NOXTLS_RETURN_FAILED on verification failure or malformed length.
+ * @brief ML-DSA.Verify (pure) with context string and caller workspace.
+ *
+ * @param[in] param Parameter set.
+ * @param[in] public_key Encoded public key.
+ * @param[in] message Message.
+ * @param[in] message_len Message length.
+ * @param[in] ctx Context string.
+ * @param[in] ctx_len Context length (<= 255).
+ * @param[in] signature Signature.
+ * @param[in] signature_len Signature length (must equal noxtls_mldsa_signature_len()).
+ * @param[in] ws Workspace ((l + 3) KiB, 4-byte aligned) or NULL.
+ * @param[in] ws_len Workspace length.
+ * @return NOXTLS_RETURN_SUCCESS if valid, NOXTLS_RETURN_FAILED if invalid,
+ *         NOXTLS_RETURN_INVALID_PARAM for a wrong length / parameter, or another error.
+ */
+noxtls_return_t noxtls_mldsa_verify_ex(noxtls_mldsa_param_t param,
+                                       const uint8_t *public_key,
+                                       const uint8_t *message,
+                                       uint32_t message_len,
+                                       const uint8_t *ctx,
+                                       uint32_t ctx_len,
+                                       const uint8_t *signature,
+                                       uint32_t signature_len,
+                                       void *ws,
+                                       uint32_t ws_len)
+{
+    mldsa_message_t m;
+    noxtls_return_t rc = mldsa_message_init(&m, 0U, NULL, message, message_len, ctx, ctx_len);
+
+    if(rc != NOXTLS_RETURN_SUCCESS) {
+        return rc;
+    }
+    return mldsa_verify_common(param, public_key, &m, signature, signature_len, ws, ws_len);
+}
+
+/**
+ * @brief Verify a pure ML-DSA signature with an empty context.
+ *
+ * @param[in] param Parameter set.
+ * @param[in] public_key Encoded public key.
+ * @param[in] noxtls_message Message.
+ * @param[in] message_len Message length.
+ * @param[in] signature Signature.
+ * @param[in] signature_len Signature length.
+ * @return See noxtls_mldsa_verify_ex.
  */
 noxtls_return_t noxtls_mldsa_verify(noxtls_mldsa_param_t param,
                                     const uint8_t *public_key,
@@ -483,108 +812,191 @@ noxtls_return_t noxtls_mldsa_verify(noxtls_mldsa_param_t param,
                                     const uint8_t *signature,
                                     uint32_t signature_len)
 {
-    static const uint8_t pre_prefix[2] = { 0x00u, 0x00u };
-    static const uint8_t zero_ctx[1] = { 0u };
-    uint8_t pre_local[NOXTLS_MLDSA_PURE_PRE_LEN];
-    const uint8_t *pre = pre_prefix;
-    size_t pre_len = sizeof(pre_prefix);
-    const uint8_t *ctx = zero_ctx;
-    size_t ctx_len = 0u;
-    uint8_t mode = 0u;
-    int hashalg = 0;
-    int externalmu = 0;
-    int noxtls_mld_rc;
-
-    if(public_key == NULL || noxtls_message == NULL || signature == NULL) {
-        return NOXTLS_RETURN_NULL;
-    }
-
-    if(signature_len != noxtls_mldsa_signature_len(param)) {
-        return NOXTLS_RETURN_FAILED;
-    }
-
-    if(g_mldsa_test_pre_len >= 2u) {
-        if(g_mldsa_test_pre_len >= 3u) {
-            mode = g_mldsa_test_pre[0];
-            hashalg = (int)g_mldsa_test_pre[1];
-            ctx_len = (size_t)g_mldsa_test_pre[2];
-            if(ctx_len > 0u && (3u + ctx_len) <= g_mldsa_test_pre_len) {
-                ctx = g_mldsa_test_pre + 3u;
-            } else {
-                ctx = zero_ctx;
-                ctx_len = 0u;
-            }
-        } else {
-            mode = g_mldsa_test_pre[0];
-            hashalg = 0;
-            ctx_len = (size_t)g_mldsa_test_pre[1];
-            if(ctx_len > 0u && (2u + ctx_len) <= g_mldsa_test_pre_len) {
-                ctx = g_mldsa_test_pre + 2u;
-            } else {
-                ctx = zero_ctx;
-                ctx_len = 0u;
-            }
-        }
-        if(mode == 0u) {
-            pre = pre_prefix;
-            pre_len = sizeof(pre_prefix);
-            if(ctx_len <= 255u) {
-                pre_local[0] = 0u;
-                pre_local[1] = (uint8_t)ctx_len;
-                if(ctx_len > 0u) {
-                    memcpy(pre_local + 2u, ctx, ctx_len);
-                }
-                pre = pre_local;
-                pre_len = ctx_len + 2u;
-            }
-        }
-    }
-    externalmu = g_mldsa_test_externalmu ? 1 : 0;
-
-    switch(param) {
-        case NOXTLS_MLDSA_44:
-            if(mode == 1u && externalmu == 0) {
-                noxtls_mld_rc = noxtls_mldsa44_verify_pre_hash_internal(signature, (size_t)signature_len,
-                                                                  noxtls_message, (size_t)message_len,
-                                                                  ctx, ctx_len,
-                                                                  public_key, hashalg);
-            } else {
-                noxtls_mld_rc = noxtls_mldsa44_verify_internal(signature, (size_t)signature_len,
-                                                        noxtls_message, (size_t)message_len,
-                                                        pre, pre_len,
-                                                        public_key, externalmu);
-            }
-            break;
-        case NOXTLS_MLDSA_65:
-            if(mode == 1u && externalmu == 0) {
-                noxtls_mld_rc = noxtls_mldsa65_verify_pre_hash_internal(signature, (size_t)signature_len,
-                                                                  noxtls_message, (size_t)message_len,
-                                                                  ctx, ctx_len,
-                                                                  public_key, hashalg);
-            } else {
-                noxtls_mld_rc = noxtls_mldsa65_verify_internal(signature, (size_t)signature_len,
-                                                        noxtls_message, (size_t)message_len,
-                                                        pre, pre_len,
-                                                        public_key, externalmu);
-            }
-            break;
-        case NOXTLS_MLDSA_87:
-            if(mode == 1u && externalmu == 0) {
-                noxtls_mld_rc = noxtls_mldsa87_verify_pre_hash_internal(signature, (size_t)signature_len,
-                                                                  noxtls_message, (size_t)message_len,
-                                                                  ctx, ctx_len,
-                                                                  public_key, hashalg);
-            } else {
-                noxtls_mld_rc = noxtls_mldsa87_verify_internal(signature, (size_t)signature_len,
-                                                        noxtls_message, (size_t)message_len,
-                                                        pre, pre_len,
-                                                        public_key, externalmu);
-            }
-            break;
-        default:
-            return NOXTLS_RETURN_INVALID_PARAM;
-    }
-
-    return (noxtls_mld_rc == 0) ? NOXTLS_RETURN_SUCCESS : NOXTLS_RETURN_FAILED;
+    return noxtls_mldsa_verify_ex(param, public_key, noxtls_message, message_len, NULL, 0U,
+                                  signature, signature_len, NULL, 0U);
 }
 
+/**
+ * @brief HashML-DSA.Sign over a caller-computed digest PH(M).
+ *
+ * @param[in] param Parameter set.
+ * @param[in] secret_key Encoded secret key.
+ * @param[in] ph Pre-hash algorithm (NOXTLS_MLDSA_PH_*).
+ * @param[in] digest PH(M) (SHAKE128: 32 bytes, SHAKE256: 64 bytes).
+ * @param[in] digest_len Digest length; must match the algorithm.
+ * @param[in] ctx Context string.
+ * @param[in] ctx_len Context length (<= 255).
+ * @param[in] rnd 32-byte randomness or NULL (hedged).
+ * @param[out] signature Signature buffer.
+ * @param[in,out] signature_len In: capacity; out: signature length.
+ * @param[in] ws Workspace or NULL.
+ * @param[in] ws_len Workspace length.
+ * @return As noxtls_mldsa_sign_ex, plus NOXTLS_RETURN_INVALID_ALGORITHM for an unknown ph.
+ */
+noxtls_return_t noxtls_mldsa_hash_sign_ex(noxtls_mldsa_param_t param,
+                                          const uint8_t *secret_key,
+                                          noxtls_mldsa_prehash_t ph,
+                                          const uint8_t *digest,
+                                          uint32_t digest_len,
+                                          const uint8_t *ctx,
+                                          uint32_t ctx_len,
+                                          const uint8_t *rnd,
+                                          uint8_t *signature,
+                                          uint32_t *signature_len,
+                                          void *ws,
+                                          uint32_t ws_len)
+{
+    mldsa_message_t m;
+    uint8_t oid[MLDSA_PH_OID_LEN];
+    uint32_t expected = 0U;
+    noxtls_return_t rc = NOXTLS_RETURN_FAILED;
+
+    if(digest == NULL) {
+        return NOXTLS_RETURN_NULL;
+    }
+    rc = mldsa_prehash_info(ph, oid, &expected);
+    if(rc != NOXTLS_RETURN_SUCCESS) {
+        return rc;
+    }
+    if(digest_len != expected) {
+        return NOXTLS_RETURN_INVALID_PARAM;
+    }
+    rc = mldsa_message_init(&m, 1U, oid, digest, digest_len, ctx, ctx_len);
+    if(rc != NOXTLS_RETURN_SUCCESS) {
+        return rc;
+    }
+    return mldsa_sign_common(param, secret_key, &m, rnd, signature, signature_len, ws, ws_len);
+}
+
+/**
+ * @brief HashML-DSA.Verify over a caller-computed digest PH(M).
+ *
+ * @param[in] param Parameter set.
+ * @param[in] public_key Encoded public key.
+ * @param[in] ph Pre-hash algorithm (NOXTLS_MLDSA_PH_*).
+ * @param[in] digest PH(M).
+ * @param[in] digest_len Digest length; must match the algorithm.
+ * @param[in] ctx Context string.
+ * @param[in] ctx_len Context length (<= 255).
+ * @param[in] signature Signature.
+ * @param[in] signature_len Signature length.
+ * @param[in] ws Workspace or NULL.
+ * @param[in] ws_len Workspace length.
+ * @return As noxtls_mldsa_verify_ex, plus NOXTLS_RETURN_INVALID_ALGORITHM for an unknown ph.
+ */
+noxtls_return_t noxtls_mldsa_hash_verify_ex(noxtls_mldsa_param_t param,
+                                            const uint8_t *public_key,
+                                            noxtls_mldsa_prehash_t ph,
+                                            const uint8_t *digest,
+                                            uint32_t digest_len,
+                                            const uint8_t *ctx,
+                                            uint32_t ctx_len,
+                                            const uint8_t *signature,
+                                            uint32_t signature_len,
+                                            void *ws,
+                                            uint32_t ws_len)
+{
+    mldsa_message_t m;
+    uint8_t oid[MLDSA_PH_OID_LEN];
+    uint32_t expected = 0U;
+    noxtls_return_t rc = NOXTLS_RETURN_FAILED;
+
+    if(digest == NULL) {
+        return NOXTLS_RETURN_NULL;
+    }
+    rc = mldsa_prehash_info(ph, oid, &expected);
+    if(rc != NOXTLS_RETURN_SUCCESS) {
+        return rc;
+    }
+    if(digest_len != expected) {
+        return NOXTLS_RETURN_INVALID_PARAM;
+    }
+    rc = mldsa_message_init(&m, 1U, oid, digest, digest_len, ctx, ctx_len);
+    if(rc != NOXTLS_RETURN_SUCCESS) {
+        return rc;
+    }
+    return mldsa_verify_common(param, public_key, &m, signature, signature_len, ws, ws_len);
+}
+
+/**
+ * @brief ML-DSA.Sign_internal: sign the formatted message M' directly, or an
+ *        externally computed mu (external_mu != 0, mprime_len must be 64).
+ *
+ * @param[in] param Parameter set.
+ * @param[in] secret_key Encoded secret key.
+ * @param[in] mprime M' (or mu).
+ * @param[in] mprime_len Length of mprime.
+ * @param[in] external_mu Non-zero when mprime is mu.
+ * @param[in] rnd 32-byte randomness or NULL (hedged).
+ * @param[out] signature Signature buffer.
+ * @param[in,out] signature_len In: capacity; out: signature length.
+ * @param[in] ws Workspace or NULL.
+ * @param[in] ws_len Workspace length.
+ * @return As noxtls_mldsa_sign_ex.
+ */
+noxtls_return_t noxtls_mldsa_sign_internal(noxtls_mldsa_param_t param,
+                                           const uint8_t *secret_key,
+                                           const uint8_t *mprime,
+                                           uint32_t mprime_len,
+                                           uint8_t external_mu,
+                                           const uint8_t *rnd,
+                                           uint8_t *signature,
+                                           uint32_t *signature_len,
+                                           void *ws,
+                                           uint32_t ws_len)
+{
+    mldsa_message_t m;
+
+    if((mprime == NULL) && (mprime_len != 0U)) {
+        return NOXTLS_RETURN_NULL;
+    }
+    if((external_mu != 0U) && ((mprime == NULL) || (mprime_len != NOXTLS_MLDSA_MUBYTES))) {
+        return NOXTLS_RETURN_INVALID_PARAM;
+    }
+    noxtls_secure_zero(&m, sizeof(m));
+    m.msg = mprime;
+    m.msg_len = mprime_len;
+    m.external_mu = (external_mu != 0U) ? 1U : 0U;
+    return mldsa_sign_common(param, secret_key, &m, rnd, signature, signature_len, ws, ws_len);
+}
+
+/**
+ * @brief ML-DSA.Verify_internal over M' (or an external mu).
+ *
+ * @param[in] param Parameter set.
+ * @param[in] public_key Encoded public key.
+ * @param[in] mprime M' (or mu).
+ * @param[in] mprime_len Length of mprime.
+ * @param[in] external_mu Non-zero when mprime is mu.
+ * @param[in] signature Signature.
+ * @param[in] signature_len Signature length.
+ * @param[in] ws Workspace or NULL.
+ * @param[in] ws_len Workspace length.
+ * @return As noxtls_mldsa_verify_ex.
+ */
+noxtls_return_t noxtls_mldsa_verify_internal(noxtls_mldsa_param_t param,
+                                             const uint8_t *public_key,
+                                             const uint8_t *mprime,
+                                             uint32_t mprime_len,
+                                             uint8_t external_mu,
+                                             const uint8_t *signature,
+                                             uint32_t signature_len,
+                                             void *ws,
+                                             uint32_t ws_len)
+{
+    mldsa_message_t m;
+
+    if((mprime == NULL) && (mprime_len != 0U)) {
+        return NOXTLS_RETURN_NULL;
+    }
+    if((external_mu != 0U) && ((mprime == NULL) || (mprime_len != NOXTLS_MLDSA_MUBYTES))) {
+        return NOXTLS_RETURN_INVALID_PARAM;
+    }
+    noxtls_secure_zero(&m, sizeof(m));
+    m.msg = mprime;
+    m.msg_len = mprime_len;
+    m.external_mu = (external_mu != 0U) ? 1U : 0U;
+    return mldsa_verify_common(param, public_key, &m, signature, signature_len, ws, ws_len);
+}
+
+#endif /* NOXTLS_FEATURE_ML_DSA */

@@ -6,22 +6,18 @@
 *
 * This file is part of the NoxTLS Library.
 *
-* This program is free software: you can redistribute it and/or modify
-* it under the terms of the GNU General Public License as published by
-* the Free Software Foundation, either version 2 of the License, or
-* (at your option) any later version.
-*
-* Alternatively, this file may be used under the terms of a
-* commercial license from Argenox Technologies LLC.
+* Licensed under the GNU General Public License v2.0 or later,
+* or alternatively under a commercial license from
+* Argenox Technologies LLC.
 *
 * See the LICENSE file in the project root for full details.
 * CONTACT: info@argenox.com
-* 
+*
 *
 * File:    noxtls_camellia_cfb.c
 * Summary: Camellia Cipher Feedback (CFB) Mode Implementation
 *
-*/
+*****************************************************************************/
 
 /** @addtogroup noxtls_encryption */
 
@@ -30,71 +26,66 @@
 #include "noxtls_camellia.h"
 #include "noxtls_camellia_internal.h"
 #include "noxtls_common.h"
+#include "noxtls_ct.h"
 
 #if NOXTLS_FEATURE_CAMELLIA
 
 /**
  * @brief Camellia Encrypt in CFB Mode
- *
- * Cipher Feedback mode: Encrypts the IV or previous ciphertext block
- * to generate a keystream, which is XORed with the plaintext.
- *
- * @param key is a pointer to the encryption key
- * @param data is a pointer to the plaintext to be encrypted
- * @param data_len is the length of the plaintext in bytes
- * @param iv is the Initialization Vector (16 bytes). If NULL, zero IV is used.
- * @param output is the output buffer where the encrypted plaintext will be placed
- * @param type is the Camellia variant, 128, 192, 256
- * @return NOXTLS_RETURN_SUCCESS on success
  */
-/* NOLINTBEGIN(bugprone-easily-swappable-parameters) */
+/* Block-indexed CFB walk; extents follow caller data_len / Camellia block size. */
 noxtls_return_t noxtls_camellia_encrypt_cfb(const uint8_t* key, 
                          const uint8_t* data, 
                          uint32_t data_len,
                          const uint8_t * iv,
                          uint8_t* output, 
                          noxtls_camellia_type_t type)
-/* NOLINTEND(bugprone-easily-swappable-parameters) */
 {
-    uint32_t cur_block = 0;
+    uint32_t cur_block = 0U;
     uint32_t i;
     uint8_t feedback[NOXTLS_CAMELLIA_BLOCK_LENGTH];
     uint8_t keystream[NOXTLS_CAMELLIA_BLOCK_LENGTH];
-    uint8_t zero_iv[NOXTLS_CAMELLIA_BLOCK_LENGTH];
-    const uint8_t * iv_src = NULL;
-    
-    /* Initialize feedback register with IV */
-    if(iv == NULL) {
-        memset(zero_iv, 0, NOXTLS_CAMELLIA_BLOCK_LENGTH);
-        iv_src = zero_iv;
-    }
-    else {
-        iv_src = iv;
-    }
-    
-    memcpy(feedback, iv_src, NOXTLS_CAMELLIA_BLOCK_LENGTH);
-    
-    for(cur_block = 0; cur_block < data_len; cur_block += NOXTLS_CAMELLIA_BLOCK_LENGTH)
+    const uint32_t block_sz = (uint32_t)NOXTLS_CAMELLIA_BLOCK_LENGTH;
+
     {
-        uint32_t block_len = (data_len - cur_block < NOXTLS_CAMELLIA_BLOCK_LENGTH) ? 
-                             (data_len - cur_block) : NOXTLS_CAMELLIA_BLOCK_LENGTH;
-        
+        noxtls_return_t rc = noxtls_camellia_check_oneshot_args(key, data, output, type);
+        if (rc != NOXTLS_RETURN_SUCCESS) {
+            return rc;
+        }
+    }
+    /* A missing IV is a caller error: an implied all-zero IV would repeat the
+     * same keystream or first block for every message under one key. */
+    if (iv == NULL) {
+        return NOXTLS_RETURN_NULL;
+    }
+
+    /* Initialize feedback register with IV */
+    noxtls_copy_u8(feedback, (size_t)block_sz, iv, (size_t)block_sz);
+
+    for (cur_block = 0U; cur_block < data_len; cur_block += block_sz) {
+        uint32_t remain = (uint32_t)(data_len - cur_block);
+        uint32_t block_len = (uint32_t)((remain < block_sz) ? remain : block_sz);
+
         /* Encrypt feedback register to generate keystream */
-        noxtls_camellia_encrypt_block_internal(key, feedback, keystream, type);
-        
+        {
+            noxtls_return_t rc = noxtls_camellia_encrypt_block_internal(key, feedback, keystream, type);
+            if (rc != NOXTLS_RETURN_SUCCESS) {
+                noxtls_secure_zero(output, (size_t)data_len);
+                return rc;
+            }
+        }
+
         /* XOR keystream with plaintext */
-        for(i = 0; i < block_len; i++) {
-            output[cur_block + i] = data[cur_block + i] ^ keystream[i];
+        for (i = 0U; i < block_len; i += 1U) {
+            output[cur_block + i] = (uint8_t)(data[cur_block + i] ^ keystream[i]);
         }
-        
+
         /* Update feedback register: shift left and insert ciphertext */
-        if(block_len == NOXTLS_CAMELLIA_BLOCK_LENGTH) {
-            memcpy(feedback, output + cur_block, NOXTLS_CAMELLIA_BLOCK_LENGTH);
-        }
-        else {
-            /* Partial block: shift feedback and insert ciphertext */
-            memmove(feedback, feedback + block_len, NOXTLS_CAMELLIA_BLOCK_LENGTH - block_len);
-            memcpy(feedback + NOXTLS_CAMELLIA_BLOCK_LENGTH - block_len, output + cur_block, block_len);
+        if (block_len == block_sz) {
+            noxtls_copy_u8(feedback, (size_t)block_sz, &output[cur_block], (size_t)block_sz);
+        } else {
+            noxtls_move_u8(&feedback[0], sizeof(feedback), &feedback[block_len], (size_t)(block_sz - block_len));
+            noxtls_copy_u8(&feedback[block_sz - block_len], (size_t)(block_len), &output[cur_block], (size_t)(block_len));
         }
     }
 
@@ -102,56 +93,54 @@ noxtls_return_t noxtls_camellia_encrypt_cfb(const uint8_t* key,
 }
 
 /**
- * @brief Camellia Decrypt in CFB Mode (same structure as encrypt: encrypt feedback, XOR with ciphertext)
- * Same structure as encrypt: encrypt feedback, XOR with ciphertext
- *
- * @param key is a pointer to the decryption key
- * @param data is a pointer to the ciphertext to be decrypted
- * @param data_len is the length of the ciphertext in bytes
- * @param iv is not used (can be NULL)
- * @param output is the output buffer where the decrypted ciphertext will be placed
- * @param type is the Camellia variant, 128, 192, 256  @see noxtls_camellia_type_t
- *
- * @return NOXTLS_RETURN_SUCCESS on success
+ * @brief Camellia Decrypt in CFB Mode
  */
-/* NOLINTBEGIN(bugprone-easily-swappable-parameters) */
 noxtls_return_t noxtls_camellia_decrypt_cfb(const uint8_t* key,
                          const uint8_t* data,
                          uint32_t data_len,
                          const uint8_t * iv,
                          uint8_t* output,
                          noxtls_camellia_type_t type)
-/* NOLINTEND(bugprone-easily-swappable-parameters) */
 {
     uint32_t cur_block;
     uint32_t i;
     uint8_t feedback[NOXTLS_CAMELLIA_BLOCK_LENGTH];
     uint8_t keystream[NOXTLS_CAMELLIA_BLOCK_LENGTH];
-    uint8_t zero_iv[NOXTLS_CAMELLIA_BLOCK_LENGTH];
-    const uint8_t * iv_src = NULL;
+    const uint32_t block_sz = (uint32_t)NOXTLS_CAMELLIA_BLOCK_LENGTH;
 
-    if(iv == NULL) {
-        memset(zero_iv, 0, NOXTLS_CAMELLIA_BLOCK_LENGTH);
-        iv_src = zero_iv;
-    } else {
-        iv_src = iv;
-    }
-    memcpy(feedback, iv_src, NOXTLS_CAMELLIA_BLOCK_LENGTH);
-
-    for(cur_block = 0; cur_block < data_len; cur_block += NOXTLS_CAMELLIA_BLOCK_LENGTH)
     {
-        uint32_t block_len = (data_len - cur_block < NOXTLS_CAMELLIA_BLOCK_LENGTH) ?
-                             (data_len - cur_block) : NOXTLS_CAMELLIA_BLOCK_LENGTH;
+        noxtls_return_t rc = noxtls_camellia_check_oneshot_args(key, data, output, type);
+        if (rc != NOXTLS_RETURN_SUCCESS) {
+            return rc;
+        }
+    }
+    /* A missing IV is a caller error: an implied all-zero IV would repeat the
+     * same keystream or first block for every message under one key. */
+    if (iv == NULL) {
+        return NOXTLS_RETURN_NULL;
+    }
 
-        noxtls_camellia_encrypt_block_internal(key, feedback, keystream, type);
-        for(i = 0; i < block_len; i++)
-            output[cur_block + i] = data[cur_block + i] ^ keystream[i];
+    noxtls_copy_u8(feedback, (size_t)block_sz, iv, (size_t)block_sz);
 
-        if(block_len == NOXTLS_CAMELLIA_BLOCK_LENGTH)
-            memcpy(feedback, &data[cur_block], NOXTLS_CAMELLIA_BLOCK_LENGTH);
-        else {
-            memmove(feedback, feedback + block_len, NOXTLS_CAMELLIA_BLOCK_LENGTH - block_len);
-            memcpy(feedback + NOXTLS_CAMELLIA_BLOCK_LENGTH - block_len, &data[cur_block], block_len);
+    for (cur_block = 0U; cur_block < data_len; cur_block += block_sz) {
+        uint32_t remain = (uint32_t)(data_len - cur_block);
+        uint32_t block_len = (uint32_t)((remain < block_sz) ? remain : block_sz);
+
+        {
+            noxtls_return_t rc = noxtls_camellia_encrypt_block_internal(key, feedback, keystream, type);
+            if (rc != NOXTLS_RETURN_SUCCESS) {
+                noxtls_secure_zero(output, (size_t)data_len);
+                return rc;
+            }
+        }
+        /* Shift the ciphertext into the feedback register first, then derive the
+         * plaintext from the register copy: exact in-place use is safe. */
+        if (block_len < block_sz) {
+            noxtls_move_u8(&feedback[0], sizeof(feedback), &feedback[block_len], (size_t)(block_sz - block_len));
+        }
+        noxtls_copy_u8(&feedback[block_sz - block_len], (size_t)(block_len), &data[cur_block], (size_t)(block_len));
+        for (i = 0U; i < block_len; i += 1U) {
+            output[cur_block + i] = (uint8_t)(feedback[(block_sz - block_len) + i] ^ keystream[i]);
         }
     }
     return NOXTLS_RETURN_SUCCESS;

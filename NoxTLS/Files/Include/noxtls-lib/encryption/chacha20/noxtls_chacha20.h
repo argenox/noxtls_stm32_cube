@@ -6,30 +6,26 @@
 *
 * This file is part of the NoxTLS Library.
 *
-* This program is free software: you can redistribute it and/or modify
-* it under the terms of the GNU General Public License as published by
-* the Free Software Foundation, either version 2 of the License, or
-* (at your option) any later version.
-*
-* Alternatively, this file may be used under the terms of a
-* commercial license from Argenox Technologies LLC.
+* Licensed under the GNU General Public License v2.0 or later,
+* or alternatively under a commercial license from
+* Argenox Technologies LLC.
 *
 * See the LICENSE file in the project root for full details.
 * CONTACT: info@argenox.com
-* 
+*
 *
 * File:    noxtls_chacha20.h
-* Summary: ChaCha20 Stream Cipher Algorithm
+* Summary: ChaCha20 Stream Cipher Algorithm Definition
 *
 * Implementation of ChaCha20 as specified in RFC 7539
 *
-*/
+*****************************************************************************/
 
 /** @addtogroup noxtls_encryption */
 /** @{ */
 
-#ifndef _NOXTLS_CHACHA20_H_
-#define _NOXTLS_CHACHA20_H_
+#ifndef NOXTLS_CHACHA20_H_
+#define NOXTLS_CHACHA20_H_
 
 /* Standard Includes */
 #include <stdint.h>
@@ -54,12 +50,9 @@ NOXTLS_MSVC_WARNING_PUSH
 NOXTLS_MSVC_DISABLE_PADDING
 typedef struct
 {
-    uint32_t state[NOXTLS_CHACHA20_STATE_WORDS]; /* Internal state (32-bit words) */
+    uint32_t state[NOXTLS_CHACHA20_STATE_WORDS]; /* constants, key, counter (word 12), nonce */
     uint8_t keystream[NOXTLS_CHACHA20_BLOCK_SIZE]; /* Current keystream block */
     uint32_t keystream_pos;  /* Position in current keystream block */
-    uint64_t counter;        /* Block counter */
-    uint8_t key[NOXTLS_CHACHA20_KEY_SIZE];   /* Encryption key */
-    uint8_t nonce[NOXTLS_CHACHA20_NONCE_SIZE]; /* Nonce */
 } noxtls_chacha20_context_t;
 NOXTLS_MSVC_WARNING_POP
 
@@ -130,6 +123,19 @@ noxtls_return_t noxtls_chacha20_decrypt(const uint8_t *key,
                      uint32_t input_len,
                      uint8_t *output);
 
+#if NOXTLS_FEATURE_XCHACHA20_POLY1305
+/**
+ * @brief HChaCha20 (draft-irtf-cfrg-xchacha-03 section 2.2): derive a 32-byte
+ *        subkey from a key and a 16-byte nonce.
+ *
+ * @param key 32-byte key.
+ * @param nonce 16-byte nonce.
+ * @param subkey 32-byte output (may equal @p key).
+ * @return NOXTLS_RETURN_SUCCESS or NOXTLS_RETURN_NULL.
+ */
+noxtls_return_t noxtls_hchacha20(const uint8_t *key, const uint8_t *nonce, uint8_t *subkey);
+#endif
+
 /**
  * @brief Self-test function
  *
@@ -137,10 +143,11 @@ noxtls_return_t noxtls_chacha20_decrypt(const uint8_t *key,
  */
 noxtls_return_t noxtls_chacha20_self_test(void);
 
+/** @} */
+
 #ifdef __cplusplus
 }
 #endif
 
-#endif /* _NOXTLS_CHACHA20_H_ */
-
+#endif /* NOXTLS_CHACHA20_H_ */
 

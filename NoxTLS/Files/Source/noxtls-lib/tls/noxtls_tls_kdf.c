@@ -4,1005 +4,686 @@
 * SPDX-License-Identifier: GPL-2.0-or-later OR NoxTLS-Commercial
 *
 *
+* This file is part of the NoxTLS Library.
 *
-* NOTICE:  All information contained herein, source code, binaries and
-* derived works is, and remains
-* the property of Argenox Technologies and its suppliers,
-* if any.  The intellectual and technical concepts contained
-* herein are proprietary to Argenox Technologies
-* and its suppliers may be covered by U.S. and Foreign Patents,
-* patents in process, and are protected by trade secret or copyright law.
-* Dissemination of this information or reproduction of this material
-* is strictly forbidden unless prior written permission is obtained
-* from Argenox Technologies.
+* Licensed under the GNU General Public License v2.0 or later,
+* or alternatively under a commercial license from
+* Argenox Technologies LLC.
 *
-* THIS SOFTWARE IS PROVIDED BY ARGENOX "AS IS" AND
-* ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
-* WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
-* DISCLAIMED. IN NO EVENT SHALL ARGENOX TECHNOLOGIES LLC BE LIABLE FOR ANY
-* DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
-* (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
-* LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
-* ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
-* (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
-* SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-*
+* See the LICENSE file in the project root for full details.
 * CONTACT: info@argenox.com
-* 
+*
 *
 * File:    noxtls_tls_kdf.c
 * Summary: TLS Key Derivation Functions (PRF, HKDF) Implementation
 *
-*/
+*
+*****************************************************************************/
 
 #include <stdint.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-#include "common/noxtls_memory.h"
 #include "common/noxtls_memory_compat.h"
 #include "noxtls_tls_kdf.h"
-#include "mdigest/sha256/noxtls_sha256.h"
-#include "mdigest/sha512/noxtls_sha512.h"
+#include "common/noxtls_memory.h"
+#include "mac/noxtls_hmac.h"
+#include "kdf/noxtls_hkdf.h"
 #include "mdigest/md5/noxtls_md5.h"
 #include "mdigest/sha1/noxtls_sha1.h"
-#include "mdigest/noxtls_hash.h"
+#include "mdigest/sha256/noxtls_sha256.h"
+#include "mdigest/sha512/noxtls_sha512.h"
+#include "noxtls_ct.h"
 
-/* Get hash block size and output size */
-static uint32_t get_hash_block_size(noxtls_hash_algos_t hash_algo)
-{
-    switch(hash_algo) {
-        case NOXTLS_HASH_MD4:
-        case NOXTLS_HASH_MD5:
-        case NOXTLS_HASH_SHA1:
-        case NOXTLS_HASH_SHA_256:
-        case NOXTLS_HASH_SHA_224:
-            return 64;  /* SHA-256 block size */
-        case NOXTLS_HASH_SHA_384:
-        case NOXTLS_HASH_SHA_512:
-        case NOXTLS_HASH_SHA_512_224:
-        case NOXTLS_HASH_SHA_512_256:
-            return 128;  /* SHA-512 block size */
-        case NOXTLS_HASH_SHA3_224:
-            return 144;
-        case NOXTLS_HASH_SHA3_256:
-            return 136;
-        case NOXTLS_HASH_SHA3_384:
-            return 104;
-        case NOXTLS_HASH_SHA3_512:
-            return 72;
-        default:
-            return 0;
-    }
-}
-
+/**
+ * @brief Retrieve hash output size.
+ * @internal
+ *
+ * @param[in] hash_algo Hash algorithm identifier.
+ * @return Computed length or value, or 0 on error.
+ */
 static uint32_t get_hash_output_size(noxtls_hash_algos_t hash_algo)
 {
     switch(hash_algo) {
-        case NOXTLS_HASH_MD4:
-        case NOXTLS_HASH_MD5:
-            return 16;
-        case NOXTLS_HASH_SHA1:
-            return 20;
-        case NOXTLS_HASH_SHA_224:
-            return 28;
-        case NOXTLS_HASH_SHA_256:
-            return 32;
-        case NOXTLS_HASH_SHA_384:
-            return 48;
-        case NOXTLS_HASH_SHA_512:
-            return 64;
-        case NOXTLS_HASH_SHA_512_224:
-            return 28;
-        case NOXTLS_HASH_SHA_512_256:
-            return 32;
-        case NOXTLS_HASH_SHA3_224:
-            return 28;
-        case NOXTLS_HASH_SHA3_256:
-            return 32;
-        case NOXTLS_HASH_SHA3_384:
-            return 48;
-        case NOXTLS_HASH_SHA3_512:
-            return 64;
-        default:
-            return 0;
+        case NOXTLS_HASH_MD5: return 16U;
+        case NOXTLS_HASH_SHA1: return 20U;
+        case NOXTLS_HASH_SHA_224: return 28U;
+        case NOXTLS_HASH_SHA_256: return 32U;
+        case NOXTLS_HASH_SHA_384: return 48U;
+        case NOXTLS_HASH_SHA_512: return 64U;
+        case NOXTLS_HASH_SHA_512_224: return 28U;
+        case NOXTLS_HASH_SHA_512_256: return 32U;
+        case NOXTLS_HASH_SHA3_224: return 28U;
+        case NOXTLS_HASH_SHA3_256: return 32U;
+        case NOXTLS_HASH_SHA3_384: return 48U;
+        case NOXTLS_HASH_SHA3_512: return 64U;
+        default: return 0U;
     }
 }
 
-/**
- * @brief Initialize HMAC context
+/*
+ * TLS P_hash (RFC 5246 section 5, RFC 2246 section 5):
+ *   A(0) = label || seed, A(i) = HMAC(secret, A(i-1)),
+ *   P_hash = HMAC(secret, A(1) || label || seed) || HMAC(secret, A(2) || label || seed) || ...
+ * The secret is keyed into one HMAC context once and every HMAC restarts from
+ * its key-pad midstates (noxtls_hmac_reset), label and seed are streamed as
+ * separate parts, so nothing is allocated and nothing is concatenated.
+ * With xor_into != 0 the stream is XORed into output (TLS 1.0/1.1 PRF halves).
  */
-noxtls_return_t noxtls_hmac_init(hmac_context_t *ctx, noxtls_hash_algos_t hash_algo, const uint8_t *key, uint32_t key_len)
+/**
+ * @brief Handle p hash.
+ * @internal
+ *
+ * @param[in] hash_algo Hash algorithm identifier.
+ * @param[in] secret Secret.
+ * @param[in] secret_len Secret length.
+ * @param[in] label Label.
+ * @param[in] label_len Label length.
+ * @param[in] seed Seed.
+ * @param[in] seed_len Seed length.
+ * @param[out] output Output buffer.
+ * @param[in] output_len Length in bytes.
+ * @param[in] xor_into Xor into.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+static noxtls_return_t p_hash(noxtls_hash_algos_t hash_algo,
+                              const uint8_t *secret, uint32_t secret_len,
+                              const uint8_t *label, uint32_t label_len,
+                              const uint8_t *seed, uint32_t seed_len,
+                              uint8_t *output, uint32_t output_len, uint8_t xor_into)
 {
-    uint32_t block_size;
-    uint32_t i;
-    const uint8_t *hash_key;
-    
-    if(ctx == NULL || key == NULL) {
+    uint32_t hash_len = get_hash_output_size(hash_algo);
+    noxtls_hmac_context_t hmac;
+    uint8_t A[64];
+    uint8_t chunk[64];
+    uint32_t produced = 0U;
+    uint32_t tmp_len = 0U;
+    noxtls_return_t rc = NOXTLS_RETURN_FAILED;
+
+    if((secret == NULL) || (seed == NULL) || (output == NULL) || ((label == NULL) && (label_len != 0U))) {
         return NOXTLS_RETURN_NULL;
     }
-    
-    if(hash_algo != NOXTLS_HASH_SHA_256 && hash_algo != NOXTLS_HASH_SHA_384 && hash_algo != NOXTLS_HASH_SHA1) {
+    if((hash_len == 0U) || ((size_t)hash_len > sizeof(A))) {
         return NOXTLS_RETURN_INVALID_ALGORITHM;
     }
-    
-    memset(ctx, 0, sizeof(hmac_context_t));
-    ctx->hash_algo = hash_algo;
-    block_size = get_hash_block_size(hash_algo);
-    
-    /* If key is longer than block size, hash it */
-    if(key_len > block_size) {
-        uint32_t hash_size = get_hash_output_size(hash_algo);
-        uint8_t *hashed_key = (uint8_t*)malloc(hash_size);
-        if(hashed_key == NULL) {
-            return NOXTLS_RETURN_FAILED;
+
+    /* A(1) = HMAC(secret, label || seed) */
+    rc = noxtls_hmac_init(&hmac, hash_algo, secret, secret_len);
+    if((rc == NOXTLS_RETURN_SUCCESS) && (label_len > 0U)) {
+        rc = noxtls_hmac_update(&hmac, label, label_len);
+    }
+    if((rc == NOXTLS_RETURN_SUCCESS) && (seed_len > 0U)) {
+        rc = noxtls_hmac_update(&hmac, seed, seed_len);
+    }
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        tmp_len = hash_len;
+        rc = noxtls_hmac_final(&hmac, A, &tmp_len);
+    }
+
+    while((rc == NOXTLS_RETURN_SUCCESS) && (produced < output_len)) {
+        uint32_t copy_len = 0U;
+        uint32_t i = 0U;
+
+        /* HMAC(secret, A(i) || label || seed) */
+        rc = noxtls_hmac_reset(&hmac);
+        if(rc == NOXTLS_RETURN_SUCCESS) {
+            rc = noxtls_hmac_update(&hmac, A, hash_len);
         }
-        
-        /* Hash the key directly */
-        if(hash_algo == NOXTLS_HASH_SHA_256) {
-            noxtls_sha_ctx_t sha_ctx;
-            noxtls_sha256_init(&sha_ctx, hash_algo);
-            noxtls_sha256_update(&sha_ctx, (uint8_t*)key, key_len);
-            if(noxtls_sha256_finish(&sha_ctx, hashed_key) != NOXTLS_RETURN_SUCCESS) {
-                free(hashed_key);
-                return NOXTLS_RETURN_FAILED;
-            }
-        } else if(hash_algo == NOXTLS_HASH_SHA_384) {
-            noxtls_sha512_ctx_t sha_ctx;
-            noxtls_sha512_init(&sha_ctx, hash_algo);
-            noxtls_sha512_update(&sha_ctx, (uint8_t*)key, key_len);
-            if(noxtls_sha512_finish(&sha_ctx, hashed_key) != NOXTLS_RETURN_SUCCESS) {
-                free(hashed_key);
-                return NOXTLS_RETURN_FAILED;
-            }
-        } else if(hash_algo == NOXTLS_HASH_SHA1) {
-            noxtls_sha_ctx_t sha_ctx;
-            noxtls_sha1_init(&sha_ctx, hash_algo);
-            noxtls_sha1_update(&sha_ctx, (uint8_t*)key, key_len);
-            if(noxtls_sha1_finish(&sha_ctx, hashed_key) != NOXTLS_RETURN_SUCCESS) {
-                free(hashed_key);
-                return NOXTLS_RETURN_FAILED;
+        if((rc == NOXTLS_RETURN_SUCCESS) && (label_len > 0U)) {
+            rc = noxtls_hmac_update(&hmac, label, label_len);
+        }
+        if((rc == NOXTLS_RETURN_SUCCESS) && (seed_len > 0U)) {
+            rc = noxtls_hmac_update(&hmac, seed, seed_len);
+        }
+        if(rc == NOXTLS_RETURN_SUCCESS) {
+            tmp_len = hash_len;
+            rc = noxtls_hmac_final(&hmac, chunk, &tmp_len);
+        }
+        if(rc != NOXTLS_RETURN_SUCCESS) {
+            break;
+        }
+
+        copy_len = ((output_len - produced) < hash_len) ? (output_len - produced) : hash_len;
+        if(xor_into != 0U) {
+            for(i = 0U; i < copy_len; i += 1U) {
+                output[produced + i] = (uint8_t)(output[produced + i] ^ chunk[i]);
             }
         } else {
-            free(hashed_key);
-            return NOXTLS_RETURN_INVALID_ALGORITHM;
+            noxtls_copy_u8(&output[produced], (size_t)output_len - (size_t)produced, chunk, (size_t)copy_len);
         }
-        
-        memcpy(ctx->key, hashed_key, hash_size);
-        ctx->key_len = hash_size;
-        free(hashed_key);
-        hash_key = ctx->key;
-    } else {
-        memcpy(ctx->key, key, key_len);
-        ctx->key_len = key_len;
-        hash_key = ctx->key;
-    }
-    
-    /* Pad key to block size with zeros */
-    if(ctx->key_len < block_size) {
-        memset(ctx->key + ctx->key_len, 0, block_size - ctx->key_len);
-    }
-    
-    /* Create inner and outer padding */
-    for(i = 0; i < block_size; i++) {
-        ctx->i_key_pad[i] = hash_key[i] ^ 0x36;
-        ctx->o_key_pad[i] = hash_key[i] ^ 0x5C;
-    }
-    
-    /* Initialize hash context */
-    if(hash_algo == NOXTLS_HASH_SHA_256) {
-        noxtls_sha_ctx_t *sha_ctx = (noxtls_sha_ctx_t*)malloc(sizeof(noxtls_sha_ctx_t));
-        if(sha_ctx == NULL) {
-            return NOXTLS_RETURN_FAILED;
-        }
-        if(noxtls_sha256_init(sha_ctx, hash_algo) != NOXTLS_RETURN_SUCCESS) {
-            free(sha_ctx);
-            return NOXTLS_RETURN_FAILED;
-        }
-        noxtls_sha256_update(sha_ctx, ctx->i_key_pad, block_size);
-        ctx->hash_ctx = sha_ctx;
-    } else if(hash_algo == NOXTLS_HASH_SHA_384) {
-        noxtls_sha512_ctx_t *sha_ctx = (noxtls_sha512_ctx_t*)malloc(sizeof(noxtls_sha512_ctx_t));
-        if(sha_ctx == NULL) {
-            return NOXTLS_RETURN_FAILED;
-        }
-        if(noxtls_sha512_init(sha_ctx, hash_algo) != NOXTLS_RETURN_SUCCESS) {
-            free(sha_ctx);
-            return NOXTLS_RETURN_FAILED;
-        }
-        noxtls_sha512_update(sha_ctx, ctx->i_key_pad, block_size);
-        ctx->hash_ctx = sha_ctx;
-    } else if(hash_algo == NOXTLS_HASH_SHA1) {
-        noxtls_sha_ctx_t *sha_ctx = (noxtls_sha_ctx_t*)malloc(sizeof(noxtls_sha_ctx_t));
-        if(sha_ctx == NULL) {
-            return NOXTLS_RETURN_FAILED;
-        }
-        if(noxtls_sha1_init(sha_ctx, hash_algo) != NOXTLS_RETURN_SUCCESS) {
-            free(sha_ctx);
-            return NOXTLS_RETURN_FAILED;
-        }
-        noxtls_sha1_update(sha_ctx, ctx->i_key_pad, block_size);
-        ctx->hash_ctx = sha_ctx;
-    }
-    
-    return NOXTLS_RETURN_SUCCESS;
-}
+        produced += copy_len;
 
-/**
- * @brief Update HMAC with data
- */
-noxtls_return_t noxtls_hmac_update(hmac_context_t *ctx, const uint8_t *data, uint32_t data_len)
-{
-    if(ctx == NULL || data == NULL) {
-        return NOXTLS_RETURN_NULL;
-    }
-    
-    if(ctx->hash_ctx == NULL) {
-        return NOXTLS_RETURN_FAILED;
-    }
-    
-    if(ctx->hash_algo == NOXTLS_HASH_SHA_256) {
-        return noxtls_sha256_update((noxtls_sha_ctx_t*)ctx->hash_ctx, (uint8_t*)data, data_len);
-    } else if(ctx->hash_algo == NOXTLS_HASH_SHA_384) {
-        return noxtls_sha512_update((noxtls_sha512_ctx_t*)ctx->hash_ctx, (uint8_t*)data, data_len);
-    } else if(ctx->hash_algo == NOXTLS_HASH_SHA1) {
-        return noxtls_sha1_update((noxtls_sha_ctx_t*)ctx->hash_ctx, (uint8_t*)data, data_len);
-    }
-    
-    return NOXTLS_RETURN_INVALID_ALGORITHM;
-}
-
-/**
- * @brief Finalize HMAC and compute MAC
- */
-noxtls_return_t noxtls_hmac_final(hmac_context_t *ctx, uint8_t *mac, uint32_t *mac_len)
-{
-    uint32_t hash_size;
-    uint8_t inner_hash[64];  /* Max hash size */
-    uint32_t block_size;
-    noxtls_return_t rc;
-    
-    if(ctx == NULL || mac == NULL || mac_len == NULL) {
-        return NOXTLS_RETURN_NULL;
-    }
-    
-    if(ctx->hash_ctx == NULL) {
-        return NOXTLS_RETURN_FAILED;
-    }
-    
-    hash_size = get_hash_output_size(ctx->hash_algo);
-    block_size = get_hash_block_size(ctx->hash_algo);
-    
-    if(*mac_len < hash_size) {
-        *mac_len = hash_size;
-        return NOXTLS_RETURN_FAILED;
-    }
-    
-    /* Complete inner hash */
-    if(ctx->hash_algo == NOXTLS_HASH_SHA_256) {
-        rc = noxtls_sha256_finish((noxtls_sha_ctx_t*)ctx->hash_ctx, inner_hash);
-        free(ctx->hash_ctx);
-        ctx->hash_ctx = NULL;
-        if(rc != NOXTLS_RETURN_SUCCESS) {
-            return rc;
+        if(produced < output_len) {
+            /* A(i+1) = HMAC(secret, A(i)); final reads A before overwriting it. */
+            rc = noxtls_hmac_reset(&hmac);
+            if(rc == NOXTLS_RETURN_SUCCESS) {
+                rc = noxtls_hmac_update(&hmac, A, hash_len);
+            }
+            if(rc == NOXTLS_RETURN_SUCCESS) {
+                tmp_len = hash_len;
+                rc = noxtls_hmac_final(&hmac, A, &tmp_len);
+            }
         }
-    } else if(ctx->hash_algo == NOXTLS_HASH_SHA_384) {
-        rc = noxtls_sha512_finish((noxtls_sha512_ctx_t*)ctx->hash_ctx, inner_hash);
-        free(ctx->hash_ctx);
-        ctx->hash_ctx = NULL;
-        if(rc != NOXTLS_RETURN_SUCCESS) {
-            return rc;
-        }
-    } else if(ctx->hash_algo == NOXTLS_HASH_SHA1) {
-        rc = noxtls_sha1_finish((noxtls_sha_ctx_t*)ctx->hash_ctx, inner_hash);
-        free(ctx->hash_ctx);
-        ctx->hash_ctx = NULL;
-        if(rc != NOXTLS_RETURN_SUCCESS) {
-            return rc;
-        }
-    } else {
-        return NOXTLS_RETURN_INVALID_ALGORITHM;
     }
-    
-    /* Compute outer hash: H(o_key_pad || inner_hash) */
-    if(ctx->hash_algo == NOXTLS_HASH_SHA_256) {
-        noxtls_sha_ctx_t sha_ctx;
-        noxtls_sha256_init(&sha_ctx, ctx->hash_algo);
-        noxtls_sha256_update(&sha_ctx, ctx->o_key_pad, block_size);
-        noxtls_sha256_update(&sha_ctx, inner_hash, hash_size);
-        rc = noxtls_sha256_finish(&sha_ctx, mac);
-    } else if(ctx->hash_algo == NOXTLS_HASH_SHA_384) {
-        noxtls_sha512_ctx_t sha_ctx;
-        noxtls_sha512_init(&sha_ctx, ctx->hash_algo);
-        noxtls_sha512_update(&sha_ctx, ctx->o_key_pad, block_size);
-        noxtls_sha512_update(&sha_ctx, inner_hash, hash_size);
-        rc = noxtls_sha512_finish(&sha_ctx, mac);
-    } else if(ctx->hash_algo == NOXTLS_HASH_SHA1) {
-        noxtls_sha_ctx_t sha_ctx;
-        noxtls_sha1_init(&sha_ctx, ctx->hash_algo);
-        noxtls_sha1_update(&sha_ctx, ctx->o_key_pad, block_size);
-        noxtls_sha1_update(&sha_ctx, inner_hash, hash_size);
-        rc = noxtls_sha1_finish(&sha_ctx, mac);
-    } else {
-        return NOXTLS_RETURN_INVALID_ALGORITHM;
-    }
-    
-    if(rc == NOXTLS_RETURN_SUCCESS) {
-        *mac_len = hash_size;
-    }
-    
-    return rc;
-}
 
-/**
- * @brief Free HMAC context
- */
-noxtls_return_t noxtls_hmac_free(hmac_context_t *ctx)
-{
-    if(ctx == NULL) {
-        return NOXTLS_RETURN_NULL;
-    }
-    
-    /* Free hash context if still allocated */
-    if(ctx->hash_ctx != NULL) {
-        free(ctx->hash_ctx);
-        ctx->hash_ctx = NULL;
-    }
-    
-    /* Clear sensitive data */
-    memset(ctx->key, 0, sizeof(ctx->key));
-    memset(ctx->i_key_pad, 0, sizeof(ctx->i_key_pad));
-    memset(ctx->o_key_pad, 0, sizeof(ctx->o_key_pad));
-    
-    memset(ctx, 0, sizeof(hmac_context_t));
-    
-    return NOXTLS_RETURN_SUCCESS;
-}
-
-/**
- * @brief Compute HMAC in one shot
- */
-noxtls_return_t hmac_compute(noxtls_hash_algos_t hash_algo, const uint8_t *key, uint32_t key_len,
-                               const uint8_t *data, uint32_t data_len, uint8_t *mac, uint32_t *mac_len)
-{
-    hmac_context_t ctx;
-    noxtls_return_t rc;
-    
-    rc = noxtls_hmac_init(&ctx, hash_algo, key, key_len);
+    (void)noxtls_hmac_free(&hmac);
+    noxtls_secure_zero(A, sizeof(A));
+    noxtls_secure_zero(chunk, sizeof(chunk));
     if(rc != NOXTLS_RETURN_SUCCESS) {
-        printf("[TLS12_DEBUG] hmac_compute: noxtls_hmac_init rc=%d algo=%u key_len=%lu\n", rc, (unsigned)hash_algo, (unsigned long)key_len);
-        fflush(stdout);
-        return rc;
+        noxtls_secure_zero(output, (size_t)output_len);
+        return NOXTLS_RETURN_FAILED;
     }
-    
-    if(data != NULL && data_len > 0) {
-        rc = noxtls_hmac_update(&ctx, data, data_len);
-        if(rc != NOXTLS_RETURN_SUCCESS) {
-            printf("[TLS12_DEBUG] hmac_compute: noxtls_hmac_update rc=%d algo=%u data_len=%lu\n", rc, (unsigned)hash_algo, (unsigned long)data_len);
-            fflush(stdout);
-            return rc;
-        }
-    }
-    
-    rc = noxtls_hmac_final(&ctx, mac, mac_len);
-    if(rc != NOXTLS_RETURN_SUCCESS) {
-        printf("[TLS12_DEBUG] hmac_compute: noxtls_hmac_final rc=%d algo=%u\n", rc, (unsigned)hash_algo);
-        fflush(stdout);
-    }
-    return rc;
+    return NOXTLS_RETURN_SUCCESS;
 }
 
 /**
  * @brief TLS 1.2 PRF (Pseudo-Random Function)
- * 
- * PRF(secret, label, seed) = P_hash(secret, label || seed)
- * P_hash(secret, seed) = HMAC_hash(secret, A(1) || seed) ||
- *                         HMAC_hash(secret, A(2) || seed) ||
- *                         HMAC_hash(secret, A(3) || seed) || ...
- * where A(0) = seed
- *       A(i) = HMAC_hash(secret, A(i-1))
+ *
+ * @param[in] secret Secret.
+ * @param[in] secret_len Secret length.
+ * @param[in] label Label.
+ * @param[in] label_len Label length.
+ * @param[in] seed Seed.
+ * @param[in] seed_len Seed length.
+ * @param[out] output Output buffer.
+ * @param[in] output_len Length in bytes.
+ * @param[in] hash_algo Hash algorithm identifier.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
-/* NOLINTBEGIN(bugprone-easily-swappable-parameters) */
 noxtls_return_t tls12_prf(const uint8_t *secret, uint32_t secret_len,
-                            const uint8_t *label, uint32_t label_len,
-                            const uint8_t *seed, uint32_t seed_len, /* NOLINT(bugprone-easily-swappable-parameters): PRF inputs follow RFC tuple order. */
-                            uint8_t *output, uint32_t output_len, /* NOLINT(bugprone-easily-swappable-parameters): output_len/hash_algo are intentionally adjacent API controls. */
-                            noxtls_hash_algos_t hash_algo)
-/* NOLINTEND(bugprone-easily-swappable-parameters) */
+                          const uint8_t *label, uint32_t label_len,
+                          const uint8_t *seed, uint32_t seed_len,
+                          uint8_t *output, uint32_t output_len,
+                          noxtls_hash_algos_t hash_algo)
 {
-    /* A(0) holds label||seed (e.g. "master secret"(13) + client_random + server_random(64) = 77 bytes). */
-    enum { tls12_prf_a_buflen = 128 };
-    uint32_t hash_size = get_hash_output_size(hash_algo);
-    uint8_t *label_seed;
-    uint32_t label_seed_len;
-    uint8_t A[tls12_prf_a_buflen];  /* Current A(i); must fit initial seed material */
-    uint8_t temp[tls12_prf_a_buflen];
-    uint32_t A_len;
-    uint32_t temp_len;
-    uint32_t offset = 0;
-    uint32_t i;
-    
-    if(secret == NULL || label == NULL || seed == NULL || output == NULL) {
+    if((secret == NULL) || (label == NULL) || (seed == NULL) || (output == NULL)) {
         return NOXTLS_RETURN_NULL;
     }
-    
-    if(hash_algo != NOXTLS_HASH_SHA_256 && hash_algo != NOXTLS_HASH_SHA_384) {
+
+    return p_hash(hash_algo, secret, secret_len, label, label_len, seed, seed_len,
+                  output, output_len, 0U);
+}
+
+/**
+ * @brief Public TLS 1.2 PRF (RFC 5246 section 5): P_hash(secret, label || seed).
+ *
+ * For protocols that reuse the TLS 1.2 PRF (EAP-TLS, key export). Only
+ * SHA-256 and SHA-384 are accepted, the hashes of the TLS 1.2 cipher suites.
+ *
+ * @param[in] hash_algo NOXTLS_HASH_SHA_256 or NOXTLS_HASH_SHA_384.
+ * @param[in] secret Secret.
+ * @param[in] secret_len Secret length.
+ * @param[in] label ASCII label without terminator (may be NULL when label_len is 0).
+ * @param[in] label_len Label length.
+ * @param[in] seed Seed (not NULL).
+ * @param[in] seed_len Seed length.
+ * @param[out] output Derived bytes; wiped on failure.
+ * @param[in] output_len Number of bytes to derive (non-zero).
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+noxtls_return_t noxtls_tls12_prf(noxtls_hash_algos_t hash_algo,
+                                 const uint8_t *secret, uint32_t secret_len,
+                                 const uint8_t *label, uint32_t label_len,
+                                 const uint8_t *seed, uint32_t seed_len,
+                                 uint8_t *output, uint32_t output_len)
+{
+    if((hash_algo != NOXTLS_HASH_SHA_256) && (hash_algo != NOXTLS_HASH_SHA_384)) {
         return NOXTLS_RETURN_INVALID_ALGORITHM;
     }
-    
-    /* Concatenate label and seed */
-    if(label_len > UINT32_MAX - seed_len) {
-        return NOXTLS_RETURN_FAILED;
+    if(output_len == 0U) {
+        return NOXTLS_RETURN_INVALID_PARAM;
     }
-    label_seed_len = label_len + seed_len;
-    label_seed = (uint8_t*)malloc(label_seed_len);
-    if(label_seed == NULL) {
-        return NOXTLS_RETURN_FAILED;
-    }
-    memcpy(label_seed, label, label_len);
-    memcpy(label_seed + label_len, seed, seed_len);
-    
-    /* A(0) = seed (which is label || seed in this case) */
-    if(label_seed_len > (uint32_t)tls12_prf_a_buflen) {
-        free(label_seed);
-        return NOXTLS_RETURN_FAILED;
-    }
-    memcpy(A, label_seed, label_seed_len);
-    A_len = label_seed_len;
-    
-    /* Generate output in chunks of hash_size */
-    i = 0;
-    while(offset < output_len) {
-        noxtls_return_t rc;
-        /* A(i) = HMAC_hash(secret, A(i-1)) */
-        temp_len = hash_size;
-        rc = hmac_compute(hash_algo, secret, secret_len, A, A_len, A, &temp_len);
-        if(rc != NOXTLS_RETURN_SUCCESS) {
-            printf("[TLS12_DEBUG] tls12_prf: A(i) hmac rc=%d i=%u A_len=%u\n", rc, i, A_len);
-            fflush(stdout);
-            free(label_seed);
-            return rc;
-        }
-        A_len = temp_len;
-        
-        /* HMAC_hash(secret, A(i) || label || seed) */
-        if(A_len > UINT32_MAX - label_seed_len) {
-            free(label_seed);
-            return NOXTLS_RETURN_FAILED;
-        }
-        uint8_t *A_label_seed = (uint8_t*)malloc(A_len + label_seed_len);
-        if(A_label_seed == NULL) {
-            free(label_seed);
-            return NOXTLS_RETURN_FAILED;
-        }
-        memcpy(A_label_seed, A, A_len);
-        memcpy(A_label_seed + A_len, label_seed, label_seed_len);
-        
-        temp_len = hash_size;
-        rc = hmac_compute(hash_algo, secret, secret_len, A_label_seed, A_len + label_seed_len, temp, &temp_len);
-        free(A_label_seed);
-        if(rc != NOXTLS_RETURN_SUCCESS) {
-            printf("[TLS12_DEBUG] tls12_prf: output hmac rc=%d i=%lu A_len=%lu seed_len=%lu\n",
-                   rc, (unsigned long)i, (unsigned long)A_len, (unsigned long)label_seed_len);
-            fflush(stdout);
-            free(label_seed);
-            return rc;
-        }
-        
-        /* Copy to output */
-        uint32_t copy_len = (output_len - offset < hash_size) ? (output_len - offset) : hash_size;
-        memcpy(output + offset, temp, copy_len);
-        offset += copy_len;
-        i++;
-    }
-    
-    free(label_seed);
-    return NOXTLS_RETURN_SUCCESS;
+    return tls12_prf(secret, secret_len, label, label_len, seed, seed_len, output, output_len, hash_algo);
 }
 
 /**
- * @brief Helper: HMAC-MD5 computation
- */
-static void hmac_md5_compute(const uint8_t *key, uint32_t key_len,
-                             const uint8_t *data, uint32_t data_len,
-                             uint8_t *mac)
-{
-    noxtls_sha_ctx_t ctx;
-    uint8_t md5_key[64];
-    uint8_t md5_ipad[64];
-    uint8_t md5_opad[64];
-    uint8_t inner_hash[16];
-    uint32_t i;
-    
-    /* Prepare key: if key_len > 64, hash it */
-    if(key_len > 64) {
-        noxtls_md5_init(&ctx);
-        noxtls_md5_update(&ctx, (uint8_t*)key, key_len);
-        noxtls_md5_finish(&ctx, md5_key);
-        memset(md5_key + 16, 0, 48);
-    } else {
-        memset(md5_key, 0, 64);
-        memcpy(md5_key, key, key_len);
-    }
-    
-    /* Create ipad and opad */
-    for(i = 0; i < 64; i++) {
-        md5_ipad[i] = md5_key[i] ^ 0x36;
-        md5_opad[i] = md5_key[i] ^ 0x5C;
-    }
-    
-    /* Inner hash: MD5(ipad || data) */
-    noxtls_md5_init(&ctx);
-    noxtls_md5_update(&ctx, md5_ipad, 64);
-    if(data != NULL && data_len > 0) {
-        noxtls_md5_update(&ctx, (uint8_t*)data, data_len);
-    }
-    noxtls_md5_finish(&ctx, inner_hash);
-    
-    /* Outer hash: MD5(opad || inner_hash) */
-    noxtls_md5_init(&ctx);
-    noxtls_md5_update(&ctx, md5_opad, 64);
-    noxtls_md5_update(&ctx, inner_hash, 16);
-    noxtls_md5_finish(&ctx, mac);
-    
-}
-
-/**
- * @brief Helper: HMAC-SHA1 computation
- */
-static void hmac_sha1_compute(const uint8_t *key, uint32_t key_len,
-                              const uint8_t *data, uint32_t data_len,
-                              uint8_t *mac)
-{
-    noxtls_sha_ctx_t ctx;
-    uint8_t sha1_key[64];
-    uint8_t sha1_ipad[64];
-    uint8_t sha1_opad[64];
-    uint8_t inner_hash[20];
-    uint32_t i;
-    
-    /* Prepare key: if key_len > 64, hash it */
-    if(key_len > 64) {
-        noxtls_sha1_init(&ctx, NOXTLS_HASH_SHA1);
-        noxtls_sha1_update(&ctx, (uint8_t*)key, key_len);
-        noxtls_sha1_finish(&ctx, sha1_key);
-        memset(sha1_key + 20, 0, 44);
-    } else {
-        memset(sha1_key, 0, 64);
-        memcpy(sha1_key, key, key_len);
-    }
-    
-    /* Create ipad and opad */
-    for(i = 0; i < 64; i++) {
-        sha1_ipad[i] = sha1_key[i] ^ 0x36;
-        sha1_opad[i] = sha1_key[i] ^ 0x5C;
-    }
-    
-    /* Inner hash: SHA1(ipad || data) */
-    noxtls_sha1_init(&ctx, NOXTLS_HASH_SHA1);
-    noxtls_sha1_update(&ctx, sha1_ipad, 64);
-    if(data != NULL && data_len > 0) {
-        noxtls_sha1_update(&ctx, (uint8_t*)data, data_len);
-    }
-    noxtls_sha1_finish(&ctx, inner_hash);
-    
-    /* Outer hash: SHA1(opad || inner_hash) */
-    noxtls_sha1_init(&ctx, NOXTLS_HASH_SHA1);
-    noxtls_sha1_update(&ctx, sha1_opad, 64);
-    noxtls_sha1_update(&ctx, inner_hash, 20);
-    noxtls_sha1_finish(&ctx, mac);
-    
-}
-
-/**
- * @brief TLS 1.0/1.1 PRF (Pseudo-Random Function)
- * 
- * PRF(secret, label, seed) = P_MD5(secret, label || seed) XOR P_SHA1(secret, label || seed)
- * 
- * P_MD5 and P_SHA1 are computed the same way as TLS 1.2 PRF but using MD5 and SHA-1 respectively.
+ * @brief TLS 1.0/1.1 PRF (uses MD5 and SHA-1)
+ *
+ * @param[in] secret Secret.
+ * @param[in] secret_len Secret length.
+ * @param[in] label Label.
+ * @param[in] label_len Label length.
+ * @param[in] seed Seed.
+ * @param[in] seed_len Seed length.
+ * @param[out] output Output buffer.
+ * @param[in] output_len Length in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t tls10_prf(const uint8_t *secret, uint32_t secret_len,
-                            const uint8_t *label, uint32_t label_len,
-                            const uint8_t *seed, uint32_t seed_len,
-                            uint8_t *output, uint32_t output_len)
+                          const uint8_t *label, uint32_t label_len,
+                          const uint8_t *seed, uint32_t seed_len,
+                          uint8_t *output, uint32_t output_len)
 {
-    uint8_t *label_seed;
-    uint32_t label_seed_len;
-    uint8_t A_md5[64];
-    uint8_t A_sha1[64];
-    uint32_t A_md5_len;
-    uint32_t A_sha1_len;
-    uint32_t offset = 0;
-    uint8_t temp_md5[16];
-    uint8_t temp_sha1[20];
-    uint32_t i;
-    
-    if(secret == NULL || label == NULL || seed == NULL || output == NULL) {
+#if NOXTLS_FEATURE_MD5 && NOXTLS_FEATURE_SHA1
+    uint32_t half_len = 0U;
+    const uint8_t *s1 = NULL;
+    const uint8_t *s2 = NULL;
+    noxtls_return_t rc = NOXTLS_RETURN_FAILED;
+
+    if((secret == NULL) || (label == NULL) || (seed == NULL) || (output == NULL)) {
         return NOXTLS_RETURN_NULL;
     }
-    
-    /* Concatenate label and seed */
-    if(label_len > UINT32_MAX - seed_len) {
+    if(secret_len == 0U) {
+        return NOXTLS_RETURN_INVALID_PARAM;
+    }
+
+    /* PRF = P_MD5(S1, label || seed) XOR P_SHA-1(S2, label || seed); the halves
+     * overlap by one byte for odd secret lengths (RFC 2246 section 5). */
+    half_len = (secret_len + 1U) / 2U;
+    s1 = secret;
+    s2 = &secret[secret_len - half_len];
+
+    rc = p_hash(NOXTLS_HASH_MD5, s1, half_len, label, label_len, seed, seed_len, output, output_len, 0U);
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        rc = p_hash(NOXTLS_HASH_SHA1, s2, half_len, label, label_len, seed, seed_len, output, output_len, 1U);
+    }
+    if(rc != NOXTLS_RETURN_SUCCESS) {
+        noxtls_secure_zero(output, (size_t)output_len);
         return NOXTLS_RETURN_FAILED;
     }
-    label_seed_len = label_len + seed_len;
-    label_seed = (uint8_t*)malloc(label_seed_len);
-    if(label_seed == NULL) {
-        return NOXTLS_RETURN_FAILED;
-    }
-    memcpy(label_seed, label, label_len);
-    memcpy(label_seed + label_len, seed, seed_len);
-    
-    /* A(0) = seed (which is label || seed) */
-    memcpy(A_md5, label_seed, label_seed_len);
-    A_md5_len = label_seed_len;
-    memcpy(A_sha1, label_seed, label_seed_len);
-    A_sha1_len = label_seed_len;
-    
-    /* Generate output in chunks */
-    while(offset < output_len) {
-        /* A(i) = HMAC_MD5(secret, A(i-1)) */
-        hmac_md5_compute(secret, secret_len, A_md5, A_md5_len, A_md5);
-        A_md5_len = 16;
-        
-        /* HMAC_MD5(secret, A(i) || label || seed) */
-        if(A_md5_len > UINT32_MAX - label_seed_len) {
-            free(label_seed);
-            return NOXTLS_RETURN_FAILED;
-        }
-        uint8_t *A_label_seed_md5 = (uint8_t*)malloc(A_md5_len + label_seed_len);
-        if(A_label_seed_md5 == NULL) {
-            free(label_seed);
-            return NOXTLS_RETURN_FAILED;
-        }
-        memcpy(A_label_seed_md5, A_md5, A_md5_len);
-        memcpy(A_label_seed_md5 + A_md5_len, label_seed, label_seed_len);
-        
-        hmac_md5_compute(secret, secret_len, A_label_seed_md5, A_md5_len + label_seed_len, temp_md5);
-        free(A_label_seed_md5);
-        
-        /* A(i) = HMAC_SHA1(secret, A(i-1)) */
-        hmac_sha1_compute(secret, secret_len, A_sha1, A_sha1_len, A_sha1);
-        A_sha1_len = 20;
-        
-        /* HMAC_SHA1(secret, A(i) || label || seed) */
-        if(A_sha1_len > UINT32_MAX - label_seed_len) {
-            free(label_seed);
-            return NOXTLS_RETURN_FAILED;
-        }
-        uint8_t *A_label_seed_sha1 = (uint8_t*)malloc(A_sha1_len + label_seed_len);
-        if(A_label_seed_sha1 == NULL) {
-            free(label_seed);
-            return NOXTLS_RETURN_FAILED;
-        }
-        memcpy(A_label_seed_sha1, A_sha1, A_sha1_len);
-        memcpy(A_label_seed_sha1 + A_sha1_len, label_seed, label_seed_len);
-        
-        hmac_sha1_compute(secret, secret_len, A_label_seed_sha1, A_sha1_len + label_seed_len, temp_sha1);
-        free(A_label_seed_sha1);
-        
-        /* XOR MD5 and SHA-1 outputs */
-        uint32_t chunk_len = 16;  /* Use MD5 length (16) as base */
-        uint32_t copy_len = (output_len - offset < chunk_len) ? (output_len - offset) : chunk_len;
-        
-        for(i = 0; i < copy_len; i++) {
-            output[offset + i] = temp_md5[i] ^ temp_sha1[i];
-        }
-        offset += copy_len;
-    }
-    
-    free(label_seed);
     return NOXTLS_RETURN_SUCCESS;
+#else
+    (void)secret;
+    (void)secret_len;
+    (void)label;
+    (void)label_len;
+    (void)seed;
+    (void)seed_len;
+    (void)output;
+    (void)output_len;
+    return NOXTLS_RETURN_NOT_SUPPORTED;
+#endif
 }
 
-/**
- * @brief HKDF-Extract (RFC 5869)
- * 
- * PRK = HMAC-Hash(salt, IKM)
+/*
+ * HKDF-Expand-Label (RFC 8446 section 7.1, RFC 9147 section 5.9):
+ *   info = uint16 length || uint8 len(prefix || label) || prefix || label ||
+ *          uint8 len(context) || context
+ * The HkdfLabel structure is streamed into HKDF-Expand as six parts instead of
+ * being assembled in a stack buffer, so the protocol maximum (255-byte label
+ * and 255-byte context, 514-byte HkdfLabel) is supported without any copy.
  */
-noxtls_return_t hkdf_extract(noxtls_hash_algos_t hash_algo,
-                               const uint8_t *salt, uint32_t salt_len,
-                               const uint8_t *ikm, uint32_t ikm_len,
-                               uint8_t *prk, uint32_t *prk_len)
+/**
+ * @brief Handle HKDF expand label with prefix.
+ * @internal
+ *
+ * @param[in] hash_algo Hash algorithm identifier.
+ * @param[in] prefix Prefix.
+ * @param[in] secret Secret.
+ * @param[in] secret_len Secret length.
+ * @param[in] label Label.
+ * @param[in] label_len Label length.
+ * @param[in] context Context.
+ * @param[in] context_len Context length.
+ * @param[out] output Output buffer.
+ * @param[in] output_len Length in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+static noxtls_return_t hkdf_expand_label_with_prefix(noxtls_hash_algos_t hash_algo,
+                                                     const uint8_t *prefix,
+                                                     const uint8_t *secret, uint32_t secret_len,
+                                                     const uint8_t *label, uint32_t label_len,
+                                                     const uint8_t *context, uint32_t context_len,
+                                                     uint8_t *output, uint32_t output_len)
 {
-    uint32_t hash_size = get_hash_output_size(hash_algo);
-    uint8_t zero_salt[128];  /* Zero salt if not provided */
-    
-    if(ikm == NULL || prk == NULL || prk_len == NULL) {
-        return NOXTLS_RETURN_NULL;
-    }
-    
-    if(*prk_len < hash_size) {
-        *prk_len = hash_size;
-        return NOXTLS_RETURN_FAILED;
-    }
-    
-    /* If salt is NULL or zero length, use zero salt */
-    if(salt == NULL || salt_len == 0) {
-        memset(zero_salt, 0, hash_size);
-        salt = zero_salt;
-        salt_len = hash_size;
-    }
-    
-    /* PRK = HMAC-Hash(salt, IKM) */
-    return hmac_compute(hash_algo, salt, salt_len, ikm, ikm_len, prk, prk_len);
-}
+    uint8_t head[3];
+    uint8_t ctx_len_byte;
+    noxtls_hkdf_info_part_t parts[5];
+    uint32_t prefix_len = (uint32_t)noxtls_u8_strlen(prefix);
+    uint32_t full_label_len = 0U;
 
-/**
- * @brief HKDF-Expand (RFC 5869)
- * 
- * OKM = T(1) || T(2) || ... || T(N)
- * where T(0) = empty string
- *       T(i) = HMAC-Hash(PRK, T(i-1) || info || i)
- */
-noxtls_return_t hkdf_expand(noxtls_hash_algos_t hash_algo,
-                               const uint8_t *prk, uint32_t prk_len,
-                               const uint8_t *info, uint32_t info_len,
-                               uint8_t *okm, uint32_t okm_len)
-{
-    uint32_t hash_size = get_hash_output_size(hash_algo);
-    uint8_t T[64];  /* Current T(i) */
-    uint32_t offset = 0;
-    uint32_t i = 1;
-    uint32_t N;
-    
-    if(prk == NULL || okm == NULL) {
-        return NOXTLS_RETURN_NULL;
+    /* Bound label_len before adding the prefix so the sum cannot wrap (HkdfLabel.label is
+     * opaque<7..255>, RFC 8446 7.1). */
+    if((secret == NULL) || (label == NULL) || (output == NULL) || (prefix_len > 255U) ||
+       (label_len > (255U - prefix_len)) || (context_len > 255U) || (output_len > 0xFFFFU)) {
+        return NOXTLS_RETURN_INVALID_PARAM;
     }
-    
-    if(okm_len > 255 * hash_size) {
-        return NOXTLS_RETURN_INVALID_PARAM;  /* RFC 5869 limit */
+    full_label_len = prefix_len + label_len;
+    if((context == NULL) && (context_len != 0U)) {
+        return NOXTLS_RETURN_INVALID_PARAM;
     }
-    
-    N = (okm_len + hash_size - 1) / hash_size;  /* Number of hash blocks needed */
-    
-    while(offset < okm_len && i <= N) {
-        noxtls_return_t rc;
-        uint32_t T_info_i_len = (i == 1 ? 0 : hash_size) + (info != NULL ? info_len : 0) + 1;
-        /* T(i) = HMAC-Hash(PRK, T(i-1) || info || i) */
-        /* For i=1: T(0) is empty, so input is info || 1 */
-        /* For i>1: input is T(i-1) || info || i */
-        uint8_t *T_info_i = (uint8_t*)malloc(T_info_i_len);
-        if(T_info_i == NULL) {
-            return NOXTLS_RETURN_FAILED;
-        }
-        
-        uint32_t pos = 0;
-        if(i > 1) {
-            memcpy(T_info_i + pos, T, hash_size);
-            pos += hash_size;
-        }
-        if(info != NULL && info_len > 0) {
-            memcpy(T_info_i + pos, info, info_len);
-            pos += info_len;
-        }
-        T_info_i[pos] = (uint8_t)i;  /* Counter */
-        
-        uint32_t T_len = hash_size;
-        rc = hmac_compute(hash_algo, prk, prk_len, T_info_i, T_info_i_len, T, &T_len);
-        free(T_info_i);
-        if(rc != NOXTLS_RETURN_SUCCESS) {
-            return rc;
-        }
-        
-        /* Copy to output */
-        uint32_t copy_len = (okm_len - offset < hash_size) ? (okm_len - offset) : hash_size;
-        memcpy(okm + offset, T, copy_len);
-        offset += copy_len;
-        i++;
-    }
-    
-    return NOXTLS_RETURN_SUCCESS;
+
+    head[0] = (uint8_t)((output_len >> 8U) & 0xFFU);
+    head[1] = (uint8_t)(output_len & 0xFFU);
+    head[2] = (uint8_t)full_label_len;
+    ctx_len_byte = (uint8_t)context_len;
+
+    parts[0].data = head;
+    parts[0].len = (uint32_t)sizeof(head);
+    parts[1].data = prefix;
+    parts[1].len = prefix_len;
+    parts[2].data = label;
+    parts[2].len = label_len;
+    parts[3].data = &ctx_len_byte;
+    parts[3].len = 1U;
+    parts[4].data = context;
+    parts[4].len = context_len;
+
+    return noxtls_hkdf_expand_parts(hash_algo, secret, secret_len, parts, 5U, output, output_len);
 }
 
 /**
  * @brief TLS 1.3 HKDF-Expand-Label (RFC 8446 Section 7.1)
- * 
- * HKDF-Expand-Label(Secret, Label, Context, Length) =
- *     HKDF-Expand(Secret, HkdfLabel, Length)
- * 
- * where HkdfLabel = struct {
- *     uint16 length;
- *     opaque label<7..255> = "tls13 " + Label;
- *     opaque context<0..255> = Context;
- * };
+ *
+ * @param[in] hash_algo Hash algorithm identifier.
+ * @param[in] secret Secret.
+ * @param[in] secret_len Secret length.
+ * @param[in] label Label.
+ * @param[in] label_len Label length.
+ * @param[in] context Context.
+ * @param[in] context_len Context length.
+ * @param[out] output Output buffer.
+ * @param[in] output_len Length in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
-static noxtls_return_t hkdf_expand_label_with_prefix(noxtls_hash_algos_t hash_algo,
-                                          const uint8_t *secret, uint32_t secret_len,
-                                          const uint8_t *prefix, uint32_t prefix_len,
-                                          const uint8_t *label, uint32_t label_len,
-                                          const uint8_t *context, uint32_t context_len,
-                                          uint8_t *output, uint32_t output_len)
-{
-    uint8_t *hkdf_label;
-    uint32_t hkdf_label_len;
-    uint32_t offset = 0;
-    uint32_t full_label_len;
-    noxtls_return_t rc;
-
-    if(secret == NULL || prefix == NULL || label == NULL || output == NULL) {
-        return NOXTLS_RETURN_NULL;
-    }
-
-    if(label_len > 255u || context_len > 255u || prefix_len > 255u) {
-        return NOXTLS_RETURN_INVALID_PARAM;
-    }
-    if(context == NULL && context_len > 0u) {
-        return NOXTLS_RETURN_NULL;
-    }
-    if(label_len > (255u - prefix_len)) {
-        return NOXTLS_RETURN_INVALID_PARAM;
-    }
-    full_label_len = prefix_len + label_len;
-
-    if(full_label_len > UINT32_MAX - context_len - 4u) {
-        return NOXTLS_RETURN_FAILED;
-    }
-    hkdf_label_len = 2u + 1u + full_label_len + 1u + context_len;
-    hkdf_label = (uint8_t *)noxtls_malloc(hkdf_label_len);
-    if(hkdf_label == NULL) {
-        return NOXTLS_RETURN_FAILED;
-    }
-
-    hkdf_label[offset++] = (uint8_t)((output_len >> 8) & 0xFF);
-    hkdf_label[offset++] = (uint8_t)(output_len & 0xFF);
-    hkdf_label[offset++] = (uint8_t)(full_label_len & 0xFF);
-    memcpy(hkdf_label + offset, prefix, prefix_len);
-    offset += prefix_len;
-    memcpy(hkdf_label + offset, label, label_len);
-    offset += label_len;
-    hkdf_label[offset++] = (uint8_t)(context_len & 0xFF);
-    if(context != NULL && context_len > 0u) {
-        memcpy(hkdf_label + offset, context, context_len);
-        offset += context_len;
-    }
-
-    rc = hkdf_expand(hash_algo, secret, secret_len, hkdf_label, offset, output, output_len);
-    noxtls_free(hkdf_label);
-    return rc;
-}
-
 noxtls_return_t tls13_hkdf_expand_label(noxtls_hash_algos_t hash_algo,
-                                          const uint8_t *secret, uint32_t secret_len,
-                                          const uint8_t *label, uint32_t label_len,
-                                          const uint8_t *context, uint32_t context_len,
-                                          uint8_t *output, uint32_t output_len)
+                                        const uint8_t *secret, uint32_t secret_len,
+                                        const uint8_t *label, uint32_t label_len,
+                                        const uint8_t *context, uint32_t context_len,
+                                        uint8_t *output, uint32_t output_len)
 {
-    static const uint8_t tls13_prefix[] = { 't', 'l', 's', '1', '3', ' ' };
-    return hkdf_expand_label_with_prefix(hash_algo, secret, secret_len,
-                                         tls13_prefix, (uint32_t)sizeof(tls13_prefix),
-                                         label, label_len, context, context_len, output, output_len);
+    return hkdf_expand_label_with_prefix(hash_algo, (const uint8_t[]){ (uint8_t)'t', (uint8_t)'l', (uint8_t)'s', (uint8_t)'1', (uint8_t)'3', (uint8_t)' ', 0 }, secret, secret_len,
+                                         label, label_len, context, context_len,
+                                         output, output_len);
 }
 
+/**
+ * @brief DTLS 1.3 HKDF-Expand-Label (RFC 9147 Section 5.9, "dtls13" prefix)
+ *
+ * @param[in] hash_algo Hash algorithm identifier.
+ * @param[in] secret Secret.
+ * @param[in] secret_len Secret length.
+ * @param[in] label Label.
+ * @param[in] label_len Label length.
+ * @param[in] context Context.
+ * @param[in] context_len Context length.
+ * @param[out] output Output buffer.
+ * @param[in] output_len Length in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t dtls13_hkdf_expand_label(noxtls_hash_algos_t hash_algo,
-                                          const uint8_t *secret, uint32_t secret_len,
-                                          const uint8_t *label, uint32_t label_len,
-                                          const uint8_t *context, uint32_t context_len,
-                                          uint8_t *output, uint32_t output_len)
+                                         const uint8_t *secret, uint32_t secret_len,
+                                         const uint8_t *label, uint32_t label_len,
+                                         const uint8_t *context, uint32_t context_len,
+                                         uint8_t *output, uint32_t output_len)
 {
-    static const uint8_t dtls13_prefix[] = { 'd', 't', 'l', 's', '1', '3' };
-    return hkdf_expand_label_with_prefix(hash_algo, secret, secret_len,
-                                         dtls13_prefix, (uint32_t)sizeof(dtls13_prefix),
-                                         label, label_len, context, context_len, output, output_len);
+    return hkdf_expand_label_with_prefix(hash_algo, (const uint8_t[]){ (uint8_t)'d', (uint8_t)'t', (uint8_t)'l', (uint8_t)'s', (uint8_t)'1', (uint8_t)'3', 0 }, secret, secret_len,
+                                         label, label_len, context, context_len,
+                                         output, output_len);
+}
+
+/**
+ * @brief Hash message sha256.
+ * @internal
+ *
+ * @param[in] messages Messages.
+ * @param[in] messages_len Messages length.
+ * @param[out] out_digest Out digest.
+ * @param[in] out_len Length in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+static noxtls_return_t hash_message_sha256(const uint8_t *messages, uint32_t messages_len,
+                                           uint8_t *out_digest, uint32_t out_len)
+{
+    noxtls_sha_ctx_t ctx;
+
+    if(out_len < 32U) {
+        return NOXTLS_RETURN_INVALID_PARAM;
+    }
+    if(noxtls_sha256_init(&ctx, NOXTLS_HASH_SHA_256) != NOXTLS_RETURN_SUCCESS) {
+        return NOXTLS_RETURN_FAILED;
+    }
+    if((messages != NULL) && (messages_len > 0U)) {
+        if(noxtls_sha256_update(&ctx, messages, messages_len) != NOXTLS_RETURN_SUCCESS) {
+            return NOXTLS_RETURN_FAILED;
+        }
+    }
+    return noxtls_sha256_finish(&ctx, out_digest);
+}
+
+#if NOXTLS_FEATURE_SHA384 || NOXTLS_FEATURE_SHA512
+/**
+ * @brief Hash message sha512.
+ * @internal
+ *
+ * @param[in] hash_algo Hash algorithm identifier.
+ * @param[in] messages Messages.
+ * @param[in] messages_len Messages length.
+ * @param[out] out_digest Out digest.
+ * @param[in] out_len Length in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+static noxtls_return_t hash_message_sha512(noxtls_hash_algos_t hash_algo,
+                                           const uint8_t *messages, uint32_t messages_len,
+                                           uint8_t *out_digest, uint32_t out_len)
+{
+    noxtls_sha512_ctx_t ctx;
+    uint32_t need = (hash_algo == NOXTLS_HASH_SHA_384) ? 48U : 64U;
+
+#if !NOXTLS_FEATURE_SHA384
+    if(hash_algo == NOXTLS_HASH_SHA_384) {
+        return NOXTLS_RETURN_NOT_SUPPORTED;
+    }
+#endif
+#if !NOXTLS_FEATURE_SHA512
+    if(hash_algo == NOXTLS_HASH_SHA_512) {
+        return NOXTLS_RETURN_NOT_SUPPORTED;
+    }
+#endif
+
+    if(out_len < need) {
+        return NOXTLS_RETURN_INVALID_PARAM;
+    }
+    if(noxtls_sha512_init(&ctx, hash_algo) != NOXTLS_RETURN_SUCCESS) {
+        return NOXTLS_RETURN_FAILED;
+    }
+    if((messages != NULL) && (messages_len > 0U)) {
+        if(noxtls_sha512_update(&ctx, messages, messages_len) != NOXTLS_RETURN_SUCCESS) {
+            return NOXTLS_RETURN_FAILED;
+        }
+    }
+    return noxtls_sha512_finish(&ctx, out_digest);
+}
+#endif /* NOXTLS_FEATURE_SHA384 || NOXTLS_FEATURE_SHA512 */
+
+#if NOXTLS_FEATURE_SHA1
+/**
+ * @brief Hash message sha1.
+ * @internal
+ *
+ * @param[in] messages Messages.
+ * @param[in] messages_len Messages length.
+ * @param[out] out_digest Out digest.
+ * @param[in] out_len Length in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+static noxtls_return_t hash_message_sha1(const uint8_t *messages, uint32_t messages_len,
+                                         uint8_t *out_digest, uint32_t out_len)
+{
+    noxtls_sha_ctx_t ctx;
+
+    if(out_len < 20U) {
+        return NOXTLS_RETURN_INVALID_PARAM;
+    }
+    if(noxtls_sha1_init(&ctx, NOXTLS_HASH_SHA1) != NOXTLS_RETURN_SUCCESS) {
+        return NOXTLS_RETURN_FAILED;
+    }
+    if((messages != NULL) && (messages_len > 0U)) {
+        if(noxtls_sha1_update(&ctx, messages, messages_len) != NOXTLS_RETURN_SUCCESS) {
+            return NOXTLS_RETURN_FAILED;
+        }
+    }
+    return noxtls_sha1_finish(&ctx, out_digest);
+}
+#endif /* NOXTLS_FEATURE_SHA1 */
+
+/**
+ * @brief Hash message.
+ * @internal
+ *
+ * @param[in] hash_algo Hash algorithm identifier.
+ * @param[in] messages Messages.
+ * @param[in] messages_len Messages length.
+ * @param[out] out_digest Out digest.
+ * @param[in] out_len Length in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+static noxtls_return_t hash_message(noxtls_hash_algos_t hash_algo,
+                                    const uint8_t *messages, uint32_t messages_len,
+                                    uint8_t *out_digest, uint32_t out_len)
+{
+    if((messages == NULL) || (out_digest == NULL)) {
+        return NOXTLS_RETURN_NULL;
+    }
+
+    if(hash_algo == NOXTLS_HASH_SHA_256) {
+        return hash_message_sha256(messages, messages_len, out_digest, out_len);
+    }
+#if NOXTLS_FEATURE_SHA384 || NOXTLS_FEATURE_SHA512
+    if((hash_algo == NOXTLS_HASH_SHA_384) || (hash_algo == NOXTLS_HASH_SHA_512)) {
+        return hash_message_sha512(hash_algo, messages, messages_len, out_digest, out_len);
+    }
+#endif
+#if NOXTLS_FEATURE_SHA1
+    if(hash_algo == NOXTLS_HASH_SHA1) {
+        return hash_message_sha1(messages, messages_len, out_digest, out_len);
+    }
+#endif
+
+    return NOXTLS_RETURN_INVALID_ALGORITHM;
+}
+
+/**
+ * @brief Hash empty message.
+ * @internal
+ *
+ * @param[in] hash_algo Hash algorithm identifier.
+ * @param[out] out_digest Out digest.
+ * @param[in] out_len Length in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+static noxtls_return_t hash_empty_message(noxtls_hash_algos_t hash_algo,
+                                          uint8_t *out_digest, uint32_t out_len)
+{
+    if(out_digest == NULL) {
+        return NOXTLS_RETURN_NULL;
+    }
+
+    if(hash_algo == NOXTLS_HASH_SHA_256) {
+        return hash_message_sha256(NULL, 0U, out_digest, out_len);
+    }
+#if NOXTLS_FEATURE_SHA384 || NOXTLS_FEATURE_SHA512
+    if((hash_algo == NOXTLS_HASH_SHA_384) || (hash_algo == NOXTLS_HASH_SHA_512)) {
+        return hash_message_sha512(hash_algo, NULL, 0U, out_digest, out_len);
+    }
+#endif
+#if NOXTLS_FEATURE_SHA1
+    if(hash_algo == NOXTLS_HASH_SHA1) {
+        return hash_message_sha1(NULL, 0U, out_digest, out_len);
+    }
+#endif
+
+    return NOXTLS_RETURN_INVALID_ALGORITHM;
 }
 
 /**
  * @brief TLS 1.3 Derive-Secret (RFC 8446 Section 7.1)
- * 
- * Derive-Secret(Secret, Label, Messages) =
- *     HKDF-Expand-Label(Secret, Label,
- *                      Hash(Messages), Hash.length)
+ *
+ * @param[in] hash_algo Hash algorithm identifier.
+ * @param[in] secret Secret.
+ * @param[in] secret_len Secret length.
+ * @param[in] label Label.
+ * @param[in] label_len Label length.
+ * @param[in] messages Messages.
+ * @param[in] messages_len Messages length.
+ * @param[out] output Output buffer.
+ * @param[in] output_len Length in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t tls13_derive_secret(noxtls_hash_algos_t hash_algo,
-                                      const uint8_t *secret, uint32_t secret_len,
-                                      const uint8_t *label, uint32_t label_len,
-                                      const uint8_t *messages, uint32_t messages_len,
-                                      uint8_t *output, uint32_t output_len)
+                                    const uint8_t *secret, uint32_t secret_len,
+                                    const uint8_t *label, uint32_t label_len,
+                                    const uint8_t *messages, uint32_t messages_len,
+                                    uint8_t *output, uint32_t output_len)
 {
-    uint8_t hash[64];  /* Max hash size */
-    uint32_t hash_len;
-    noxtls_return_t rc;
-    
-    if(secret == NULL || label == NULL || output == NULL) {
+    uint32_t hash_len = get_hash_output_size(hash_algo);
+    uint8_t transcript_hash[64];
+    noxtls_return_t rc = NOXTLS_RETURN_FAILED;
+
+    if((secret == NULL) || (label == NULL) || (output == NULL)) {
         return NOXTLS_RETURN_NULL;
     }
-    
-    /* Hash(Messages) */
-    if(messages != NULL && messages_len > 0) {
-        if(hash_algo == NOXTLS_HASH_SHA_256) {
-            noxtls_sha_ctx_t sha_ctx;
-            noxtls_sha256_init(&sha_ctx, hash_algo);
-            noxtls_sha256_update(&sha_ctx, (uint8_t*)messages, messages_len);
-            hash_len = 32;
-            rc = noxtls_sha256_finish(&sha_ctx, hash);
-        } else if(hash_algo == NOXTLS_HASH_SHA_384) {
-            noxtls_sha512_ctx_t sha_ctx;
-            noxtls_sha512_init(&sha_ctx, hash_algo);
-            noxtls_sha512_update(&sha_ctx, (uint8_t*)messages, messages_len);
-            hash_len = 48;
-            rc = noxtls_sha512_finish(&sha_ctx, hash);
-        } else {
-            return NOXTLS_RETURN_INVALID_ALGORITHM;
-        }
-        
+    if((hash_len == 0U) || ((size_t)(hash_len) > sizeof(transcript_hash))) {
+        return NOXTLS_RETURN_INVALID_ALGORITHM;
+    }
+    if(output_len < hash_len) {
+        return NOXTLS_RETURN_INVALID_PARAM;
+    }
+
+    if((messages != NULL) && (messages_len > 0U)) {
+        rc = hash_message(hash_algo, messages, messages_len, transcript_hash, sizeof(transcript_hash));
         if(rc != NOXTLS_RETURN_SUCCESS) {
             return rc;
         }
     } else {
-        /* Empty messages - use Hash("") */
-        if(hash_algo == NOXTLS_HASH_SHA_256) {
-            noxtls_sha_ctx_t sha_ctx;
-            noxtls_sha256_init(&sha_ctx, hash_algo);
-            hash_len = 32;
-            rc = noxtls_sha256_finish(&sha_ctx, hash);
-        } else if(hash_algo == NOXTLS_HASH_SHA_384) {
-            noxtls_sha512_ctx_t sha_ctx;
-            noxtls_sha512_init(&sha_ctx, hash_algo);
-            hash_len = 48;
-            rc = noxtls_sha512_finish(&sha_ctx, hash);
-        } else {
-            return NOXTLS_RETURN_INVALID_ALGORITHM;
-        }
-        
+        /* MISRA 15.7: final else path */
+        rc = hash_empty_message(hash_algo, transcript_hash, sizeof(transcript_hash));
         if(rc != NOXTLS_RETURN_SUCCESS) {
             return rc;
         }
     }
-    
-    /* HKDF-Expand-Label(Secret, Label, Hash(Messages), Hash.length) */
-    return tls13_hkdf_expand_label(hash_algo, secret, secret_len, label, label_len, hash, hash_len, output, output_len);
+
+    return tls13_hkdf_expand_label(hash_algo, secret, secret_len, label, label_len,
+                                   transcript_hash, hash_len, output, hash_len);
 }
 
+/**
+ * @brief Derive DTLS 1.3 secret.
+ *
+ * @param[in] hash_algo Hash algorithm identifier.
+ * @param[in] secret Secret.
+ * @param[in] secret_len Secret length.
+ * @param[in] label Label.
+ * @param[in] label_len Label length.
+ * @param[in] messages Messages.
+ * @param[in] messages_len Messages length.
+ * @param[out] output Output buffer.
+ * @param[in] output_len Length in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t dtls13_derive_secret(noxtls_hash_algos_t hash_algo,
-                                      const uint8_t *secret, uint32_t secret_len,
-                                      const uint8_t *label, uint32_t label_len,
-                                      const uint8_t *messages, uint32_t messages_len,
-                                      uint8_t *output, uint32_t output_len)
+                                     const uint8_t *secret, uint32_t secret_len,
+                                     const uint8_t *label, uint32_t label_len,
+                                     const uint8_t *messages, uint32_t messages_len,
+                                     uint8_t *output, uint32_t output_len)
 {
-    uint8_t hash[64];
-    uint32_t hash_len;
-    noxtls_return_t rc;
+    uint32_t hash_len = get_hash_output_size(hash_algo);
+    uint8_t transcript_hash[64];
+    noxtls_return_t rc = NOXTLS_RETURN_FAILED;
 
-    if(secret == NULL || label == NULL || output == NULL) {
+    if((secret == NULL) || (label == NULL) || (output == NULL)) {
         return NOXTLS_RETURN_NULL;
     }
+    if((hash_len == 0U) || ((size_t)(hash_len) > sizeof(transcript_hash))) {
+        return NOXTLS_RETURN_INVALID_ALGORITHM;
+    }
+    if(output_len < hash_len) {
+        return NOXTLS_RETURN_INVALID_PARAM;
+    }
 
-    if(messages != NULL && messages_len > 0u) {
-        if(hash_algo == NOXTLS_HASH_SHA_256) {
-            noxtls_sha_ctx_t sha_ctx;
-            noxtls_sha256_init(&sha_ctx, hash_algo);
-            noxtls_sha256_update(&sha_ctx, (uint8_t*)messages, messages_len);
-            hash_len = 32;
-            rc = noxtls_sha256_finish(&sha_ctx, hash);
-        } else if(hash_algo == NOXTLS_HASH_SHA_384) {
-            noxtls_sha512_ctx_t sha_ctx;
-            noxtls_sha512_init(&sha_ctx, hash_algo);
-            noxtls_sha512_update(&sha_ctx, (uint8_t*)messages, messages_len);
-            hash_len = 48;
-            rc = noxtls_sha512_finish(&sha_ctx, hash);
-        } else {
-            return NOXTLS_RETURN_INVALID_ALGORITHM;
+    if((messages != NULL) && (messages_len > 0U)) {
+        rc = hash_message(hash_algo, messages, messages_len, transcript_hash, sizeof(transcript_hash));
+        if(rc != NOXTLS_RETURN_SUCCESS) {
+            return rc;
         }
     } else {
-        if(hash_algo == NOXTLS_HASH_SHA_256) {
-            noxtls_sha_ctx_t sha_ctx;
-            noxtls_sha256_init(&sha_ctx, hash_algo);
-            hash_len = 32;
-            rc = noxtls_sha256_finish(&sha_ctx, hash);
-        } else if(hash_algo == NOXTLS_HASH_SHA_384) {
-            noxtls_sha512_ctx_t sha_ctx;
-            noxtls_sha512_init(&sha_ctx, hash_algo);
-            hash_len = 48;
-            rc = noxtls_sha512_finish(&sha_ctx, hash);
-        } else {
-            return NOXTLS_RETURN_INVALID_ALGORITHM;
+        /* MISRA 15.7: final else path */
+        rc = hash_empty_message(hash_algo, transcript_hash, sizeof(transcript_hash));
+        if(rc != NOXTLS_RETURN_SUCCESS) {
+            return rc;
         }
     }
 
-    if(rc != NOXTLS_RETURN_SUCCESS) {
-        return rc;
-    }
-
-    return dtls13_hkdf_expand_label(hash_algo, secret, secret_len, label, label_len, hash, hash_len, output, output_len);
+    return dtls13_hkdf_expand_label(hash_algo, secret, secret_len, label, label_len,
+                                    transcript_hash, hash_len, output, hash_len);
 }

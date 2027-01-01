@@ -4,43 +4,34 @@
 * SPDX-License-Identifier: GPL-2.0-or-later OR NoxTLS-Commercial
 *
 *
+* This file is part of the NoxTLS Library.
 *
-* NOTICE:  All information contained herein, source code, binaries and
-* derived works is, and remains
-* the property of Argenox Technologies and its suppliers,
-* if any.  The intellectual and technical concepts contained
-* herein are proprietary to Argenox Technologies
-* and its suppliers may be covered by U.S. and Foreign Patents,
-* patents in process, and are protected by trade secret or copyright law.
-* Dissemination of this information or reproduction of this material
-* is strictly forbidden unless prior written permission is obtained
-* from Argenox Technologies.
+* Licensed under the GNU General Public License v2.0 or later,
+* or alternatively under a commercial license from
+* Argenox Technologies LLC.
 *
-* THIS SOFTWARE IS PROVIDED BY ARGENOX "AS IS" AND
-* ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
-* WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
-* DISCLAIMED. IN NO EVENT SHALL ARGENOX TECHNOLOGIES LLC BE LIABLE FOR ANY
-* DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
-* (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
-* LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
-* ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
-* (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
-* SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-*
+* See the LICENSE file in the project root for full details.
 * CONTACT: info@argenox.com
+*
 *
 * File:    noxtls_aes_gcm.c
 * Summary: AES-GCM mode implementation
 *
-*/
+*****************************************************************************/
 
 /** @addtogroup noxtls_encryption */
 
 #include <string.h>
 #include "noxtls_aes_gcm.h"
+#if NOXTLS_FEATURE_CRYPTO_HOOKS
+#include "common/noxtls_crypto_provider.h"
+#endif
 #include "noxtls_aes_internal.h"
+#include "noxtls_aes_accel.h"
+#include "../aead/noxtls_ghash.h"
 #include "noxtls_common.h"
 #include "common/noxtls_ct.h"
+#include "noxtls_ct.h"
 
 #if NOXTLS_FEATURE_AES_GCM
 
@@ -49,151 +40,238 @@
  *
  * @param counter is the counter to increment
  *
+ * @return None.
  */
-static void gcm_inc32(uint8_t counter[16])
+static void gcm_inc32(uint8_t *counter)
 {
-    uint32_t n = ((uint32_t)counter[12] << 24) |
-                 ((uint32_t)counter[13] << 16) |
-                 ((uint32_t)counter[14] << 8) |
-                 (uint32_t)counter[15];
-    n++;
-    counter[12] = (uint8_t)(n >> 24);
-    counter[13] = (uint8_t)(n >> 16);
-    counter[14] = (uint8_t)(n >> 8);
+    uint32_t n = (((uint32_t)counter[12]) << 24U)
+               | (((uint32_t)counter[13]) << 16U)
+               | (((uint32_t)counter[14]) << 8U)
+               | ((uint32_t)counter[15]);
+    n += 1U;
+    counter[12] = (uint8_t)(n >> 24U);
+    counter[13] = (uint8_t)(n >> 16U);
+    counter[14] = (uint8_t)(n >> 8U);
     counter[15] = (uint8_t)n;
 }
 
-
-static void gcm_xor(uint8_t out[16], const uint8_t a[16], const uint8_t b[16])
+static void gcm_xor(uint8_t *out, const uint8_t *a, const uint8_t *b)
 {
-    for(int i = 0; i < 16; i++) {
+    uint32_t i = 0U;
+    for (i = 0U; i < 16U; i += 1U) {
         out[i] = (uint8_t)(a[i] ^ b[i]);
     }
 }
 
-/**
- * @brief Shift the vector right
- *
- * @param v is the vector to shift
- *
- */
-static void gcm_shift_right(uint8_t v[16])
+static void gcm_xor_inplace(uint8_t *out, const uint8_t *in)
 {
-    uint8_t carry = 0;
-    for(int i = 0; i < 16; i++) {
-        uint8_t new_carry = (uint8_t)(v[i] & 0x01);
-        v[i] = (uint8_t)((v[i] >> 1) | (carry << 7));
-        carry = new_carry;
+    noxtls_aes_xor_block(out, out, in);
+}
+
+static void gcm_xor_stream_partial(uint8_t *out, const uint8_t *in, const uint8_t *stream, uint32_t len)
+{
+    uint32_t i = 0U;
+    for (i = 0U; i < len; i += 1U) {
+        out[i] = (uint8_t)(in[i] ^ stream[i]);
     }
 }
 
-/**
- * @brief Multiply the vector
- *
- * @param x is the vector to multiply
- * @param y is the vector to multiply
- *
- */
-static void gcm_mul(uint8_t x[16], const uint8_t y[16])
-{
-    uint8_t z[16] = {0};
-    uint8_t v[16];
-    memcpy(v, y, 16);
+/** Bytes in a GCM/GHASH block. */
+#define NOXTLS_GCM_BLOCK_BYTES          16U
 
-    for(int i = 0; i < 128; i++) {
-        int byte_idx = i >> 3;
-        int bit_idx = 7 - (i & 7);
-        if((x[byte_idx] >> bit_idx) & 1) {
-            gcm_xor(z, z, v);
-        }
-        uint8_t lsb = (uint8_t)(v[15] & 1);
-        gcm_shift_right(v);
-        if(lsb) {
-            v[0] ^= 0xE1;
-        }
-    }
-    memcpy(x, z, 16);
+/**
+ * @brief Store a uint64 as big-endian bytes.
+ * @param p Destination pointer (8 bytes).
+ * @param v Value to store.
+ * @return None.
+ */
+static void gcm_store_be64(uint8_t *p, uint64_t v)
+{
+    p[0] = (uint8_t)(v >> 56);
+    p[1] = (uint8_t)(v >> 48);
+    p[2] = (uint8_t)(v >> 40);
+    p[3] = (uint8_t)(v >> 32);
+    p[4] = (uint8_t)(v >> 24);
+    p[5] = (uint8_t)(v >> 16);
+    p[6] = (uint8_t)(v >> 8);
+    p[7] = (uint8_t)v;
 }
 
 /**
- * @brief Update the hash
- *
- * @param x is the hash to update
- * @param h is the hash to update
- * @param data is the data to update the hash with
- * @param len is the length of the data
- *
+ * @brief Update GHASH state with additional authenticated data or ciphertext.
+ * @param x Running GHASH state.
+ * @param key Per-operation GHASH key.
+ * @param data Input bytes.
+ * @param len Input length in bytes.
+ * @return None.
  */
 /* NOLINTBEGIN(bugprone-easily-swappable-parameters) */
-static void ghash_update(uint8_t x[16], const uint8_t h[16], const uint8_t *data, uint32_t len)
+static void ghash_update(uint8_t *x,
+                         const noxtls_ghash_key_t *key,
+                         const uint8_t *data,
+                         uint32_t len)
 /* NOLINTEND(bugprone-easily-swappable-parameters) */
 {
-    uint8_t block[16];
-    uint32_t offset = 0;
+    uint8_t block[NOXTLS_GCM_BLOCK_BYTES];
+    uint32_t full_blocks = len / NOXTLS_GCM_BLOCK_BYTES;
+    uint32_t offset = full_blocks * NOXTLS_GCM_BLOCK_BYTES;
 
-    while(offset < len) {
-        uint32_t take = (len - offset >= 16) ? 16 : (len - offset);
-        memset(block, 0, sizeof(block));
-        memcpy(block, data + offset, take);
-        gcm_xor(x, x, block);
-        gcm_mul(x, h);
-        offset += take;
+    if (full_blocks > 0U) {
+        noxtls_ghash_update(x, key, data, full_blocks);
+    }
+
+    if (offset < len) {
+        uint32_t take = len - offset;
+        noxtls_secure_zero(block, (size_t)(sizeof(block)));
+        noxtls_copy_u8((uint8_t *)(void *)(block), (size_t)(take), (const uint8_t *)(const void *)(&data[offset]), (size_t)(take));
+        gcm_xor_inplace(x, block);
+        noxtls_ghash_mul(x, key);
+        noxtls_secure_zero(block, (size_t)(sizeof(block)));
     }
 }
 
-
 /**
- * @brief Finalize the hash
- *
- * @param x is the hash to finalize
- * @param h is the hash to finalize
- * @param aad_bits is the length of the AAD
- * @param data_bits is the length of the data
- *
+ * @brief Finalize GHASH with AAD and ciphertext bit lengths.
+ * @param x Running GHASH state.
+ * @param key Per-operation GHASH key.
+ * @param aad_bits AAD length in bits.
+ * @param data_bits Ciphertext/plaintext length in bits.
+ * @return None.
  */
 /* NOLINTBEGIN(bugprone-easily-swappable-parameters) */
-static void ghash_finalize(uint8_t x[16], const uint8_t h[16], uint64_t aad_bits, uint64_t data_bits)
+static void ghash_finalize(uint8_t *x,
+                           const noxtls_ghash_key_t *key,
+                           uint64_t aad_bits,
+                           uint64_t data_bits)
 /* NOLINTEND(bugprone-easily-swappable-parameters) */
 {
-    uint8_t len_block[16];
-    memset(len_block, 0, sizeof(len_block));
+    uint8_t len_block[NOXTLS_GCM_BLOCK_BYTES];
 
-    len_block[0] = (uint8_t)(aad_bits >> 56);
-    len_block[1] = (uint8_t)(aad_bits >> 48);
-    len_block[2] = (uint8_t)(aad_bits >> 40);
-    len_block[3] = (uint8_t)(aad_bits >> 32);
-    len_block[4] = (uint8_t)(aad_bits >> 24);
-    len_block[5] = (uint8_t)(aad_bits >> 16);
-    len_block[6] = (uint8_t)(aad_bits >> 8);
-    len_block[7] = (uint8_t)(aad_bits);
-
-    len_block[8] = (uint8_t)(data_bits >> 56);
-    len_block[9] = (uint8_t)(data_bits >> 48);
-    len_block[10] = (uint8_t)(data_bits >> 40);
-    len_block[11] = (uint8_t)(data_bits >> 32);
-    len_block[12] = (uint8_t)(data_bits >> 24);
-    len_block[13] = (uint8_t)(data_bits >> 16);
-    len_block[14] = (uint8_t)(data_bits >> 8);
-    len_block[15] = (uint8_t)(data_bits);
-
-    gcm_xor(x, x, len_block);
-    gcm_mul(x, h);
+    gcm_store_be64(&len_block[0U], aad_bits);
+    gcm_store_be64(&len_block[8U], data_bits);
+    gcm_xor_inplace(x, len_block);
+    noxtls_ghash_mul(x, key);
 }
 
 /**
- * @brief Encrypt the block
+ * @brief Encrypt one block with the prepared AES context.
  *
- * @param key is the key to use
- * @param type is the type of the key
- * @param in is the input to encrypt
- * @param out is the output to encrypt
+ * @param ctx Prepared AES context
+ * @param in is the input block
+ * @param out is the output block
  *
+ * @return NOXTLS_RETURN_SUCCESS or the block backend error.
  */
-static void aes_block(const uint8_t *key, noxtls_aes_type_t type, const uint8_t in[16], uint8_t out[16])
+static noxtls_return_t aes_block(const noxtls_aes_context_t *ctx, const uint8_t *in, uint8_t *out)
 {
-    uint8_t tmp_in[16];
-    memcpy(tmp_in, in, 16);
-    noxtls_aes_encrypt_block_internal((uint8_t*)key, tmp_in, out, type);
+    /* Prefer the configured block backend (STM32/nRF port, AES-NI, â€¦) so
+     * HW builds accelerate GCM CTR/GHASH keystream, not only H7 full-AEAD. */
+    return noxtls_aes_encrypt_block_ctx_nowipe_internal(ctx, in, out);
+}
+
+/**
+ * @brief Per-call GCM working state, kept together so one wipe clears it all.
+ */
+typedef struct
+{
+    noxtls_aes_context_t aes;   /* expanded key schedule */
+    noxtls_ghash_key_t ghash;      /* GHASH key (table or H) */
+    uint8_t j0[16];             /* pre-counter block */
+    uint8_t ctr[16];            /* running counter block */
+    uint8_t s[16];              /* keystream / tag mask */
+    uint8_t x[16];              /* GHASH accumulator */
+} gcm_work_t;
+
+/**
+ * @brief Derive H and the GHASH key, set up J0, the counter and X (absorbing AAD).
+ *
+ * @param w Work area with a prepared AES context (wiped by the caller on every exit path).
+ * @param nonce 96-bit IV
+ * @param aad Additional data (may be NULL when aad_len is 0)
+ * @param aad_len Additional data length
+ * @return NOXTLS_RETURN_SUCCESS or an error code.
+ */
+static noxtls_return_t gcm_setup(gcm_work_t *w, const uint8_t *nonce, const uint8_t *aad, uint32_t aad_len)
+{
+    noxtls_return_t rc;
+
+    /* H = E(K, 0^128); s doubles as the H buffer and is wiped below. */
+    noxtls_secure_zero(w->s, sizeof(w->s));
+    rc = aes_block(&w->aes, w->s, w->s);
+    if (rc == NOXTLS_RETURN_SUCCESS) {
+        noxtls_ghash_key_init(&w->ghash, w->s);
+        noxtls_secure_zero(w->s, sizeof(w->s));
+
+        noxtls_copy_u8(w->j0, sizeof(w->j0), nonce, 12U);
+        w->j0[12] = 0x00U;
+        w->j0[13] = 0x00U;
+        w->j0[14] = 0x00U;
+        w->j0[15] = 0x01U;
+        noxtls_copy_u8(w->ctr, sizeof(w->ctr), w->j0, 16U);
+        (void)gcm_inc32(w->ctr);
+
+        noxtls_secure_zero(w->x, sizeof(w->x));
+        if ((aad != NULL) && (aad_len > 0U)) {
+            ghash_update(w->x, &w->ghash, aad, aad_len);
+        }
+    }
+    return rc;
+}
+
+/**
+ * @brief CTR-encrypt/decrypt @p len bytes from @p in to @p out.
+ *
+ * Exact aliasing (out == in) is safe: every output byte is written only after
+ * the input byte at the same position has been read. When @p ghash_out is
+ * non-zero the produced bytes (ciphertext) are absorbed into GHASH.
+ */
+static noxtls_return_t gcm_ctr_crypt(gcm_work_t *w, const uint8_t *in, uint8_t *out, uint32_t len,
+                                     uint8_t ghash_out)
+{
+#if (NOXTLS_FEATURE_AES_ACCEL_NI || NOXTLS_FEATURE_AES_ACCEL_APPLE)
+#define GCM_CTR_BATCH_BLOCKS 8U
+#else
+#define GCM_CTR_BATCH_BLOCKS 4U
+#endif
+    /* Counter blocks of one group of up to GCM_CTR_BATCH_BLOCKS blocks, encrypted in place. */
+    uint8_t stream[GCM_CTR_BATCH_BLOCKS * NOXTLS_GCM_BLOCK_BYTES];
+    uint32_t offset = 0U;
+    noxtls_return_t rc = NOXTLS_RETURN_SUCCESS;
+
+    while ((rc == NOXTLS_RETURN_SUCCESS) && (offset < len)) {
+        uint32_t remain = (uint32_t)(len - offset);
+        uint32_t blocks = (remain + (NOXTLS_GCM_BLOCK_BYTES - 1U)) / NOXTLS_GCM_BLOCK_BYTES;
+        uint32_t take = 0U;
+        uint32_t b = 0U;
+        uint32_t done = 0U;
+
+        if (blocks > GCM_CTR_BATCH_BLOCKS) {
+            blocks = GCM_CTR_BATCH_BLOCKS;
+        }
+        take = blocks * NOXTLS_GCM_BLOCK_BYTES;
+        if (take > remain) {
+            take = remain;
+        }
+        for (b = 0U; b < blocks; b += 1U) {
+            (void)memcpy(&stream[(size_t)b * NOXTLS_GCM_BLOCK_BYTES], w->ctr, NOXTLS_GCM_BLOCK_BYTES);
+            (void)gcm_inc32(w->ctr);
+        }
+        rc = noxtls_aes_encrypt_blocks_ctx_nowipe_internal(&w->aes, stream, stream, blocks);
+        if (rc == NOXTLS_RETURN_SUCCESS) {
+            for (done = 0U; (done + NOXTLS_GCM_BLOCK_BYTES) <= take; done += NOXTLS_GCM_BLOCK_BYTES) {
+                noxtls_aes_xor_block(&out[offset + done], &in[offset + done], &stream[done]);
+            }
+            if (done < take) {
+                gcm_xor_stream_partial(&out[offset + done], &in[offset + done], &stream[done], take - done);
+            }
+            if (ghash_out != 0U) {
+                ghash_update(w->x, &w->ghash, &out[offset], take);
+            }
+            offset += take;
+        }
+    }
+    noxtls_secure_zero(stream, sizeof(stream));
+    return rc;
 }
 
 /**
@@ -213,57 +291,82 @@ static void aes_block(const uint8_t *key, noxtls_aes_type_t type, const uint8_t 
  */
 /* NOLINTBEGIN(bugprone-easily-swappable-parameters) */
 noxtls_return_t noxtls_aes_gcm_encrypt(const uint8_t *key, noxtls_aes_type_t type,
-                    const uint8_t nonce[12],
+                    const uint8_t *nonce,
                     const uint8_t *aad, uint32_t aad_len,
                     const uint8_t *plaintext, uint32_t plaintext_len,
                     uint8_t *ciphertext,
-                    uint8_t tag[16])
+                    uint8_t *tag)
 /* NOLINTEND(bugprone-easily-swappable-parameters) */
 {
-    uint8_t h[16];
-    uint8_t j0[16];
-    uint8_t ctr[16];
-    uint8_t s[16];
-    uint8_t x[16];
-    uint32_t offset = 0;
+    gcm_work_t w;
+    noxtls_return_t rc = NOXTLS_RETURN_FAILED;
 
-    if(key == NULL || nonce == NULL || plaintext == NULL || ciphertext == NULL || tag == NULL) {
+    if ((key == NULL) || (nonce == NULL) || (plaintext == NULL) || (ciphertext == NULL) || (tag == NULL)) {
+        return NOXTLS_RETURN_NULL;
+    }
+    if ((aad == NULL) && (aad_len > 0U)) {
         return NOXTLS_RETURN_NULL;
     }
 
-    memset(h, 0, sizeof(h));
-    aes_block(key, type, h, h);
+#if NOXTLS_FEATURE_CRYPTO_HOOKS
+    {
+        const noxtls_crypto_hooks_t *hooks = noxtls_crypto_get_hooks();
 
-    memcpy(j0, nonce, 12);
-    j0[12] = 0x00;
-    j0[13] = 0x00;
-    j0[14] = 0x00;
-    j0[15] = 0x01;
+        if (hooks->aes_gcm_encrypt != NULL) {
+            const noxtls_return_t hook_result = hooks->aes_gcm_encrypt(hooks->ctx, key, 16U + (8U * (uint32_t)type), nonce, aad, aad_len,
+                                                               plaintext, plaintext_len, ciphertext, tag);
 
-    memcpy(ctr, j0, 16);
-    gcm_inc32(ctr);
-
-    while(offset < plaintext_len) {
-        uint32_t take = (plaintext_len - offset >= 16) ? 16 : (plaintext_len - offset);
-        aes_block(key, type, ctr, s);
-        for(uint32_t i = 0; i < take; i++) {
-            ciphertext[offset + i] = (uint8_t)(plaintext[offset + i] ^ s[i]);
+            if (hook_result == NOXTLS_RETURN_SUCCESS) {
+                return hook_result;
+            }
+            if (hook_result != NOXTLS_RETURN_NOT_SUPPORTED) {
+                noxtls_secure_zero(ciphertext, plaintext_len);
+                noxtls_secure_zero(tag, 16U);
+                return hook_result;
+            }
         }
-        offset += take;
-        gcm_inc32(ctr);
+    }
+#endif
+
+    {
+        const noxtls_return_t port_result = noxtls_aes_gcm_encrypt_accel_port(
+            key, type, nonce, aad, aad_len, plaintext, plaintext_len, ciphertext, tag);
+        if (port_result == NOXTLS_RETURN_SUCCESS) {
+            return port_result;
+        }
+
+        if (port_result != NOXTLS_RETURN_NOT_SUPPORTED) {
+            noxtls_secure_zero(ciphertext, plaintext_len);
+            noxtls_secure_zero(tag, 16U);
+            return port_result;
+        }
     }
 
-    memset(x, 0, sizeof(x));
-    if(aad != NULL && aad_len > 0) {
-        ghash_update(x, h, aad, aad_len);
+    noxtls_secure_zero(&w, sizeof(w));
+    rc = noxtls_aes_prepare_context(&w.aes, key, type);
+    if (rc != NOXTLS_RETURN_SUCCESS) {
+        /* Key-size errors return before any output is written. */
+        noxtls_secure_zero(&w, sizeof(w));
+        return rc;
     }
-    ghash_update(x, h, ciphertext, plaintext_len);
-    ghash_finalize(x, h, (uint64_t)aad_len * 8u, (uint64_t)plaintext_len * 8u);
-
-    aes_block(key, type, j0, s);
-    gcm_xor(tag, x, s);
-
-    return NOXTLS_RETURN_SUCCESS;
+    rc = gcm_setup(&w, nonce, aad, aad_len);
+    if (rc == NOXTLS_RETURN_SUCCESS) {
+        rc = gcm_ctr_crypt(&w, plaintext, ciphertext, plaintext_len, 1U);
+    }
+    if (rc == NOXTLS_RETURN_SUCCESS) {
+        (void)ghash_finalize(w.x, &w.ghash, ((uint64_t)aad_len) * 8U, ((uint64_t)plaintext_len) * 8U);
+        rc = aes_block(&w.aes, w.j0, w.s);
+    }
+    if (rc == NOXTLS_RETURN_SUCCESS) {
+        (void)gcm_xor(tag, w.x, w.s);
+    } else {
+        /* Never leave partial ciphertext or a tag behind. */
+        noxtls_secure_zero(ciphertext, plaintext_len);
+        noxtls_secure_zero(tag, 16U);
+    }
+    noxtls_aes_wipe_stack_internal();
+    noxtls_secure_zero(&w, sizeof(w));
+    return rc;
 }
 
 /**
@@ -283,62 +386,88 @@ noxtls_return_t noxtls_aes_gcm_encrypt(const uint8_t *key, noxtls_aes_type_t typ
  */
 /* NOLINTBEGIN(bugprone-easily-swappable-parameters) */
 noxtls_return_t noxtls_aes_gcm_decrypt(const uint8_t *key, noxtls_aes_type_t type,
-                    const uint8_t nonce[12],
+                    const uint8_t *nonce,
                     const uint8_t *aad, uint32_t aad_len,
                     const uint8_t *ciphertext, uint32_t ciphertext_len,
-                    const uint8_t tag[16],
+                    const uint8_t *tag,
                     uint8_t *plaintext)
 /* NOLINTEND(bugprone-easily-swappable-parameters) */
 {
-    uint8_t h[16];
-    uint8_t j0[16];
-    uint8_t ctr[16];
-    uint8_t s[16];
-    uint8_t x[16];
+    gcm_work_t w;
     uint8_t expected_tag[16];
-    uint32_t offset = 0;
+    noxtls_return_t rc = NOXTLS_RETURN_FAILED;
 
-    if(key == NULL || nonce == NULL || ciphertext == NULL || plaintext == NULL || tag == NULL) {
+    if ((key == NULL) || (nonce == NULL) || (ciphertext == NULL) || (plaintext == NULL) || (tag == NULL)) {
+        return NOXTLS_RETURN_NULL;
+    }
+    if ((aad == NULL) && (aad_len > 0U)) {
         return NOXTLS_RETURN_NULL;
     }
 
-    memset(h, 0, sizeof(h));
-    aes_block(key, type, h, h);
+#if NOXTLS_FEATURE_CRYPTO_HOOKS
+    {
+        const noxtls_crypto_hooks_t *hooks = noxtls_crypto_get_hooks();
 
-    memcpy(j0, nonce, 12);
-    j0[12] = 0x00;
-    j0[13] = 0x00;
-    j0[14] = 0x00;
-    j0[15] = 0x01;
+        if (hooks->aes_gcm_decrypt != NULL) {
+            const noxtls_return_t hook_result = hooks->aes_gcm_decrypt(hooks->ctx, key, 16U + (8U * (uint32_t)type), nonce, aad, aad_len,
+                                                               ciphertext, ciphertext_len, tag, plaintext);
 
-    memset(x, 0, sizeof(x));
-    if(aad != NULL && aad_len > 0) {
-        ghash_update(x, h, aad, aad_len);
-    }
-    ghash_update(x, h, ciphertext, ciphertext_len);
-    ghash_finalize(x, h, (uint64_t)aad_len * 8u, (uint64_t)ciphertext_len * 8u);
-
-    aes_block(key, type, j0, s);
-    gcm_xor(expected_tag, x, s);
-
-    if(noxtls_secret_memcmp(expected_tag, tag, 16) != 0) {
-        return NOXTLS_RETURN_BAD_DATA;
-    }
-
-    memcpy(ctr, j0, 16);
-    gcm_inc32(ctr);
-
-    while(offset < ciphertext_len) {
-        uint32_t take = (ciphertext_len - offset >= 16) ? 16 : (ciphertext_len - offset);
-        aes_block(key, type, ctr, s);
-        for(uint32_t i = 0; i < take; i++) {
-            plaintext[offset + i] = (uint8_t)(ciphertext[offset + i] ^ s[i]);
+            if (hook_result == NOXTLS_RETURN_SUCCESS) {
+                return hook_result;
+            }
+            if (hook_result != NOXTLS_RETURN_NOT_SUPPORTED) {
+                noxtls_secure_zero(plaintext, ciphertext_len);
+                return hook_result;
+            }
         }
-        offset += take;
-        gcm_inc32(ctr);
+    }
+#endif
+
+    {
+        noxtls_return_t port_rc = noxtls_aes_gcm_decrypt_accel_port(key, type, nonce, aad, aad_len,
+                                                                     ciphertext, ciphertext_len, tag, plaintext);
+        if (port_rc == NOXTLS_RETURN_SUCCESS) {
+            return port_rc;
+        }
+
+        if (port_rc != NOXTLS_RETURN_NOT_SUPPORTED) {
+            noxtls_secure_zero(plaintext, ciphertext_len);
+            return port_rc;
+        }
     }
 
-    return NOXTLS_RETURN_SUCCESS;
+    noxtls_secure_zero(&w, sizeof(w));
+    noxtls_secure_zero(expected_tag, sizeof(expected_tag));
+    rc = noxtls_aes_prepare_context(&w.aes, key, type);
+    if (rc != NOXTLS_RETURN_SUCCESS) {
+        /* Key-size errors return before any output is written. */
+        noxtls_secure_zero(&w, sizeof(w));
+        return rc;
+    }
+    rc = gcm_setup(&w, nonce, aad, aad_len);
+    if (rc == NOXTLS_RETURN_SUCCESS) {
+        /* Authenticate the whole ciphertext before releasing any plaintext. */
+        ghash_update(w.x, &w.ghash, ciphertext, ciphertext_len);
+        (void)ghash_finalize(w.x, &w.ghash, ((uint64_t)aad_len) * 8U, ((uint64_t)ciphertext_len) * 8U);
+        rc = aes_block(&w.aes, w.j0, w.s);
+    }
+    if (rc == NOXTLS_RETURN_SUCCESS) {
+        (void)gcm_xor(expected_tag, w.x, w.s);
+        if (noxtls_secret_memcmp(expected_tag, tag, (size_t)(16)) != 0) {
+            rc = NOXTLS_RETURN_BAD_DATA;
+        }
+    }
+    if (rc == NOXTLS_RETURN_SUCCESS) {
+        rc = gcm_ctr_crypt(&w, ciphertext, plaintext, ciphertext_len, 0U);
+    }
+    if (rc != NOXTLS_RETURN_SUCCESS) {
+        /* Authentication or block failure: release no plaintext. */
+        noxtls_secure_zero(plaintext, ciphertext_len);
+    }
+    noxtls_aes_wipe_stack_internal();
+    noxtls_secure_zero(&w, sizeof(w));
+    noxtls_secure_zero(expected_tag, sizeof(expected_tag));
+    return rc;
 }
 
 #endif /* NOXTLS_FEATURE_AES_GCM */

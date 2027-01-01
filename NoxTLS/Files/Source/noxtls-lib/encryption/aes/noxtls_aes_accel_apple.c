@@ -3,10 +3,28 @@
 * All rights reserved.
 * SPDX-License-Identifier: GPL-2.0-or-later OR NoxTLS-Commercial
 *
-* File:    noxtls_aes_accel_apple.c
-* Summary: Apple Silicon ARMv8 AES backend for AES block encrypt/decrypt
 *
-*/
+* This file is part of the NoxTLS Library.
+*
+* Licensed under the GNU General Public License v2.0 or later,
+* or alternatively under a commercial license from
+* Argenox Technologies LLC.
+*
+* See the LICENSE file in the project root for full details.
+* CONTACT: info@argenox.com
+*
+*
+* File:    noxtls_aes_accel_apple.c
+* Summary: ARMv8 AES Crypto Extensions backend (Apple Silicon, Linux/Windows/Android ARM64)
+*
+*****************************************************************************/
+
+/** @addtogroup noxtls_encryption */
+/** @{ */
+
+#if NOXTLS_FEATURE_AES_ACCEL_APPLE && \
+    (defined(__aarch64__) || defined(__arm64__) || defined(_M_ARM64)) && \
+    defined(__ARM_FEATURE_CRYPTO)
 
 #include <stdint.h>
 #include <string.h>
@@ -15,33 +33,44 @@
 
 #include "noxtls_aes.h"
 #include "noxtls_aes_accel.h"
+#include "noxtls_ct.h"
 
-static noxtls_return_t aes_get_rounds_and_nk(noxtls_aes_type_t type, int *rounds, int *nk)
+static inline uint8x16_t aes_arm_load_rk(const uint64_t *rks, uint32_t round)
 {
-    if(rounds == NULL || nk == NULL) {
+    return vld1q_u8((const uint8_t *)(const void *)&rks[round * 2U]);
+}
+
+static inline void aes_arm_store_rk(uint64_t *rks, uint32_t round, uint8x16_t v)
+{
+    vst1q_u8((uint8_t *)(void *)&rks[round * 2U], v);
+}
+
+static noxtls_return_t aes_arm_get_rounds_and_nk(noxtls_aes_type_t type, int *rounds, int *nk)
+{
+    if ((rounds == NULL) || (nk == NULL)) {
         return NOXTLS_RETURN_NULL;
     }
 
-    switch(type) {
-        case NOXTLS_AES_128_BIT:
+    switch ((uint32_t)type) {
+        case (uint32_t)NOXTLS_AES_128_BIT:
 #if NOXTLS_FEATURE_AES_128
-            *rounds = NOXTLS_AES_128_ROUNDS;
+            *rounds = (int)NOXTLS_AES_128_ROUNDS;
             *nk = 4;
             return NOXTLS_RETURN_SUCCESS;
 #else
             return NOXTLS_RETURN_NOT_SUPPORTED;
 #endif
-        case NOXTLS_AES_192_BIT:
+        case (uint32_t)NOXTLS_AES_192_BIT:
 #if NOXTLS_FEATURE_AES_192
-            *rounds = NOXTLS_AES_192_ROUNDS;
+            *rounds = (int)NOXTLS_AES_192_ROUNDS;
             *nk = 6;
             return NOXTLS_RETURN_SUCCESS;
 #else
             return NOXTLS_RETURN_NOT_SUPPORTED;
 #endif
-        case NOXTLS_AES_256_BIT:
+        case (uint32_t)NOXTLS_AES_256_BIT:
 #if NOXTLS_FEATURE_AES_256
-            *rounds = NOXTLS_AES_256_ROUNDS;
+            *rounds = (int)NOXTLS_AES_256_ROUNDS;
             *nk = 8;
             return NOXTLS_RETURN_SUCCESS;
 #else
@@ -52,153 +81,298 @@ static noxtls_return_t aes_get_rounds_and_nk(noxtls_aes_type_t type, int *rounds
     }
 }
 
-static void aes_word_to_bytes_be(uint32_t word, uint8_t out[4])
+static void aes_arm_word_to_bytes_be(uint32_t word, uint8_t out[4])
 {
-    out[0] = (uint8_t)((word >> 24) & 0xFFu);
-    out[1] = (uint8_t)((word >> 16) & 0xFFu);
-    out[2] = (uint8_t)((word >> 8) & 0xFFu);
-    out[3] = (uint8_t)(word & 0xFFu);
+    out[0] = (uint8_t)((word >> 24U) & 0xFFU);
+    out[1] = (uint8_t)((word >> 16U) & 0xFFU);
+    out[2] = (uint8_t)((word >> 8U) & 0xFFU);
+    out[3] = (uint8_t)(word & 0xFFU);
 }
 
-static noxtls_return_t aes_build_round_keys(const uint8_t *key,
-                                            noxtls_aes_type_t type,
-                                            uint8x16_t *enc_rks,
-                                            uint8x16_t *dec_rks,
-                                            int *rounds_out)
+/**
+ * @brief Expand ARMv8 AES CE encryption and decryption round keys into cached context buffers.
+ */
+noxtls_return_t noxtls_aes_accel_apple_expand_ctx(const uint8_t *key,
+                                                  noxtls_aes_type_t type,
+                                                  uint64_t *enc_rks,
+                                                  uint64_t *dec_rks,
+                                                  uint8_t *rounds_out)
 {
     uint32_t words[NOXTLS_AES_MAX_KEY_SCHEDULE_WORDS];
-    uint8_t round_key_bytes[16];
-    int rounds;
-    int nk;
-    int round;
+    uint8_t rk_bytes[16];
+    int rounds = 0;
+    int nk = 0;
+    uint32_t r = 0U;
     noxtls_return_t rc;
 
-    if(key == NULL || enc_rks == NULL || dec_rks == NULL || rounds_out == NULL) {
+    if ((key == NULL) || (enc_rks == NULL) || (rounds_out == NULL)) {
         return NOXTLS_RETURN_NULL;
     }
 
-    rc = aes_get_rounds_and_nk(type, &rounds, &nk);
-    if(rc != NOXTLS_RETURN_SUCCESS) {
+    rc = aes_arm_get_rounds_and_nk(type, &rounds, &nk);
+    if (rc != NOXTLS_RETURN_SUCCESS) {
         return rc;
     }
 
     rc = noxtls_aes_key_expansion(key, words, nk, rounds);
-    if(rc != NOXTLS_RETURN_SUCCESS) {
-        return rc;
-    }
-
-    for(round = 0; round <= rounds; round++) {
-        int col;
-        for(col = 0; col < 4; col++) {
-            aes_word_to_bytes_be(words[(round * 4) + col], &round_key_bytes[col * 4]);
+    if (rc == NOXTLS_RETURN_SUCCESS) {
+        for (r = 0U; r <= (uint32_t)rounds; r += 1U) {
+            uint32_t col = 0U;
+            for (col = 0U; col < 4U; col += 1U) {
+                aes_arm_word_to_bytes_be(words[(r * 4U) + col], &rk_bytes[col * 4U]);
+            }
+            aes_arm_store_rk(enc_rks, r, vld1q_u8(rk_bytes));
         }
-        enc_rks[round] = vld1q_u8(round_key_bytes);
+
+        if (dec_rks != NULL) {
+            aes_arm_store_rk(dec_rks, 0U, aes_arm_load_rk(enc_rks, (uint32_t)rounds));
+            for (r = 1U; r < (uint32_t)rounds; r += 1U) {
+                aes_arm_store_rk(dec_rks, r, vaesimcq_u8(aes_arm_load_rk(enc_rks, (uint32_t)rounds - r)));
+            }
+            aes_arm_store_rk(dec_rks, (uint32_t)rounds, aes_arm_load_rk(enc_rks, 0U));
+        }
+        *rounds_out = (uint8_t)rounds;
     }
 
-    dec_rks[0] = enc_rks[rounds];
-    for(round = 1; round < rounds; round++) {
-        dec_rks[round] = vaesimcq_u8(enc_rks[rounds - round]);
-    }
-    dec_rks[rounds] = enc_rks[0];
-    *rounds_out = rounds;
-
-    return NOXTLS_RETURN_SUCCESS;
+    noxtls_secure_zero(words, sizeof(words));
+    noxtls_secure_zero(rk_bytes, sizeof(rk_bytes));
+    return rc;
 }
 
 /**
- * @brief Encrypt one AES block with Apple Silicon ARMv8 backend.
- * @param key AES key.
- * @param data Input plaintext block (16 bytes).
- * @param output Output ciphertext block (16 bytes).
- * @param type AES key size selector.
- * @return NOXTLS_RETURN_SUCCESS on success, NOXTLS_RETURN_NOT_SUPPORTED when backend is unavailable.
+ * @brief Encrypt @p blocks consecutive AES blocks with cached ARMv8 AES CE round keys (8/4/1-block pipelined).
+ */
+void noxtls_aes_accel_apple_encrypt_blocks_ctx(const uint64_t *enc_rks,
+                                               uint8_t rounds,
+                                               const uint8_t *data,
+                                               uint8_t *output,
+                                               uint32_t blocks)
+{
+    const uint32_t nr = (uint32_t)rounds;
+    const uint8x16_t rk_penult = aes_arm_load_rk(enc_rks, nr - 1U);
+    const uint8x16_t rk_last = aes_arm_load_rk(enc_rks, nr);
+    const uint8_t *in = data;
+    uint8_t *out = output;
+    uint32_t left = blocks;
+    uint32_t r = 0U;
+
+    while (left >= 8U) {
+        uint8x16_t b0 = vld1q_u8(&in[0U]);
+        uint8x16_t b1 = vld1q_u8(&in[16U]);
+        uint8x16_t b2 = vld1q_u8(&in[32U]);
+        uint8x16_t b3 = vld1q_u8(&in[48U]);
+        uint8x16_t b4 = vld1q_u8(&in[64U]);
+        uint8x16_t b5 = vld1q_u8(&in[80U]);
+        uint8x16_t b6 = vld1q_u8(&in[96U]);
+        uint8x16_t b7 = vld1q_u8(&in[112U]);
+
+        for (r = 0U; r < (nr - 1U); r += 1U) {
+            const uint8x16_t rk = aes_arm_load_rk(enc_rks, r);
+            b0 = vaesmcq_u8(vaeseq_u8(b0, rk));
+            b1 = vaesmcq_u8(vaeseq_u8(b1, rk));
+            b2 = vaesmcq_u8(vaeseq_u8(b2, rk));
+            b3 = vaesmcq_u8(vaeseq_u8(b3, rk));
+            b4 = vaesmcq_u8(vaeseq_u8(b4, rk));
+            b5 = vaesmcq_u8(vaeseq_u8(b5, rk));
+            b6 = vaesmcq_u8(vaeseq_u8(b6, rk));
+            b7 = vaesmcq_u8(vaeseq_u8(b7, rk));
+        }
+
+        vst1q_u8(&out[0U],   veorq_u8(vaeseq_u8(b0, rk_penult), rk_last));
+        vst1q_u8(&out[16U],  veorq_u8(vaeseq_u8(b1, rk_penult), rk_last));
+        vst1q_u8(&out[32U],  veorq_u8(vaeseq_u8(b2, rk_penult), rk_last));
+        vst1q_u8(&out[48U],  veorq_u8(vaeseq_u8(b3, rk_penult), rk_last));
+        vst1q_u8(&out[64U],  veorq_u8(vaeseq_u8(b4, rk_penult), rk_last));
+        vst1q_u8(&out[80U],  veorq_u8(vaeseq_u8(b5, rk_penult), rk_last));
+        vst1q_u8(&out[96U],  veorq_u8(vaeseq_u8(b6, rk_penult), rk_last));
+        vst1q_u8(&out[112U], veorq_u8(vaeseq_u8(b7, rk_penult), rk_last));
+
+        in = &in[128U];
+        out = &out[128U];
+        left -= 8U;
+    }
+
+    while (left >= 4U) {
+        uint8x16_t b0 = vld1q_u8(&in[0U]);
+        uint8x16_t b1 = vld1q_u8(&in[16U]);
+        uint8x16_t b2 = vld1q_u8(&in[32U]);
+        uint8x16_t b3 = vld1q_u8(&in[48U]);
+
+        for (r = 0U; r < (nr - 1U); r += 1U) {
+            const uint8x16_t rk = aes_arm_load_rk(enc_rks, r);
+            b0 = vaesmcq_u8(vaeseq_u8(b0, rk));
+            b1 = vaesmcq_u8(vaeseq_u8(b1, rk));
+            b2 = vaesmcq_u8(vaeseq_u8(b2, rk));
+            b3 = vaesmcq_u8(vaeseq_u8(b3, rk));
+        }
+
+        vst1q_u8(&out[0U],  veorq_u8(vaeseq_u8(b0, rk_penult), rk_last));
+        vst1q_u8(&out[16U], veorq_u8(vaeseq_u8(b1, rk_penult), rk_last));
+        vst1q_u8(&out[32U], veorq_u8(vaeseq_u8(b2, rk_penult), rk_last));
+        vst1q_u8(&out[48U], veorq_u8(vaeseq_u8(b3, rk_penult), rk_last));
+
+        in = &in[64U];
+        out = &out[64U];
+        left -= 4U;
+    }
+
+    while (left > 0U) {
+        uint8x16_t b0 = vld1q_u8(in);
+
+        for (r = 0U; r < (nr - 1U); r += 1U) {
+            b0 = vaesmcq_u8(vaeseq_u8(b0, aes_arm_load_rk(enc_rks, r)));
+        }
+
+        vst1q_u8(out, veorq_u8(vaeseq_u8(b0, rk_penult), rk_last));
+        in = &in[16U];
+        out = &out[16U];
+        left -= 1U;
+    }
+}
+
+/**
+ * @brief Decrypt @p blocks consecutive AES blocks with cached ARMv8 AES CE round keys (8/4/1-block pipelined).
+ */
+void noxtls_aes_accel_apple_decrypt_blocks_ctx(const uint64_t *dec_rks,
+                                               uint8_t rounds,
+                                               const uint8_t *data,
+                                               uint8_t *output,
+                                               uint32_t blocks)
+{
+    const uint32_t nr = (uint32_t)rounds;
+    const uint8x16_t rk_penult = aes_arm_load_rk(dec_rks, nr - 1U);
+    const uint8x16_t rk_last = aes_arm_load_rk(dec_rks, nr);
+    const uint8_t *in = data;
+    uint8_t *out = output;
+    uint32_t left = blocks;
+    uint32_t r = 0U;
+
+    while (left >= 8U) {
+        uint8x16_t b0 = vld1q_u8(&in[0U]);
+        uint8x16_t b1 = vld1q_u8(&in[16U]);
+        uint8x16_t b2 = vld1q_u8(&in[32U]);
+        uint8x16_t b3 = vld1q_u8(&in[48U]);
+        uint8x16_t b4 = vld1q_u8(&in[64U]);
+        uint8x16_t b5 = vld1q_u8(&in[80U]);
+        uint8x16_t b6 = vld1q_u8(&in[96U]);
+        uint8x16_t b7 = vld1q_u8(&in[112U]);
+
+        for (r = 0U; r < (nr - 1U); r += 1U) {
+            const uint8x16_t rk = aes_arm_load_rk(dec_rks, r);
+            b0 = vaesimcq_u8(vaesdq_u8(b0, rk));
+            b1 = vaesimcq_u8(vaesdq_u8(b1, rk));
+            b2 = vaesimcq_u8(vaesdq_u8(b2, rk));
+            b3 = vaesimcq_u8(vaesdq_u8(b3, rk));
+            b4 = vaesimcq_u8(vaesdq_u8(b4, rk));
+            b5 = vaesimcq_u8(vaesdq_u8(b5, rk));
+            b6 = vaesimcq_u8(vaesdq_u8(b6, rk));
+            b7 = vaesimcq_u8(vaesdq_u8(b7, rk));
+        }
+
+        vst1q_u8(&out[0U],   veorq_u8(vaesdq_u8(b0, rk_penult), rk_last));
+        vst1q_u8(&out[16U],  veorq_u8(vaesdq_u8(b1, rk_penult), rk_last));
+        vst1q_u8(&out[32U],  veorq_u8(vaesdq_u8(b2, rk_penult), rk_last));
+        vst1q_u8(&out[48U],  veorq_u8(vaesdq_u8(b3, rk_penult), rk_last));
+        vst1q_u8(&out[64U],  veorq_u8(vaesdq_u8(b4, rk_penult), rk_last));
+        vst1q_u8(&out[80U],  veorq_u8(vaesdq_u8(b5, rk_penult), rk_last));
+        vst1q_u8(&out[96U],  veorq_u8(vaesdq_u8(b6, rk_penult), rk_last));
+        vst1q_u8(&out[112U], veorq_u8(vaesdq_u8(b7, rk_penult), rk_last));
+
+        in = &in[128U];
+        out = &out[128U];
+        left -= 8U;
+    }
+
+    while (left >= 4U) {
+        uint8x16_t b0 = vld1q_u8(&in[0U]);
+        uint8x16_t b1 = vld1q_u8(&in[16U]);
+        uint8x16_t b2 = vld1q_u8(&in[32U]);
+        uint8x16_t b3 = vld1q_u8(&in[48U]);
+
+        for (r = 0U; r < (nr - 1U); r += 1U) {
+            const uint8x16_t rk = aes_arm_load_rk(dec_rks, r);
+            b0 = vaesimcq_u8(vaesdq_u8(b0, rk));
+            b1 = vaesimcq_u8(vaesdq_u8(b1, rk));
+            b2 = vaesimcq_u8(vaesdq_u8(b2, rk));
+            b3 = vaesimcq_u8(vaesdq_u8(b3, rk));
+        }
+
+        vst1q_u8(&out[0U],  veorq_u8(vaesdq_u8(b0, rk_penult), rk_last));
+        vst1q_u8(&out[16U], veorq_u8(vaesdq_u8(b1, rk_penult), rk_last));
+        vst1q_u8(&out[32U], veorq_u8(vaesdq_u8(b2, rk_penult), rk_last));
+        vst1q_u8(&out[48U], veorq_u8(vaesdq_u8(b3, rk_penult), rk_last));
+
+        in = &in[64U];
+        out = &out[64U];
+        left -= 4U;
+    }
+
+    while (left > 0U) {
+        uint8x16_t b0 = vld1q_u8(in);
+
+        for (r = 0U; r < (nr - 1U); r += 1U) {
+            b0 = vaesimcq_u8(vaesdq_u8(b0, aes_arm_load_rk(dec_rks, r)));
+        }
+
+        vst1q_u8(out, veorq_u8(vaesdq_u8(b0, rk_penult), rk_last));
+        in = &in[16U];
+        out = &out[16U];
+        left -= 1U;
+    }
+}
+
+/**
+ * @brief Encrypt one AES block with ARMv8 AES CE backend.
  */
 noxtls_return_t noxtls_aes_accel_apple_encrypt_block(const uint8_t *key,
                                                      const uint8_t *data,
                                                      uint8_t *output,
                                                      noxtls_aes_type_t type)
 {
-#if NOXTLS_FEATURE_AES_ACCEL_APPLE && defined(__APPLE__) && (defined(__aarch64__) || defined(__arm64__)) && defined(__ARM_FEATURE_CRYPTO)
-    uint8x16_t enc_rks[15];
-    uint8x16_t dec_rks[15];
-    uint8x16_t state;
-    int rounds;
-    int round;
+    uint64_t enc_rks[NOXTLS_AES_MAX_KEY_SCHEDULE_WORDS / 2U];
+    uint8_t rounds = 0U;
     noxtls_return_t rc;
 
-    if(key == NULL || data == NULL || output == NULL) {
+    if ((key == NULL) || (data == NULL) || (output == NULL)) {
         return NOXTLS_RETURN_NULL;
     }
 
-    rc = aes_build_round_keys(key, type, enc_rks, dec_rks, &rounds);
-    if(rc != NOXTLS_RETURN_SUCCESS) {
-        return rc;
+    rc = noxtls_aes_accel_apple_expand_ctx(key, type, enc_rks, NULL, &rounds);
+    if (rc == NOXTLS_RETURN_SUCCESS) {
+        noxtls_aes_accel_apple_encrypt_blocks_ctx(enc_rks, rounds, data, output, 1U);
     }
 
-    state = vld1q_u8(data);
-    state = veorq_u8(state, enc_rks[0]);
-    for(round = 1; round < rounds; round++) {
-        state = vaeseq_u8(state, enc_rks[round]);
-        state = vaesmcq_u8(state);
-    }
-    state = vaeseq_u8(state, enc_rks[rounds]);
-    vst1q_u8(output, state);
-
-    return NOXTLS_RETURN_SUCCESS;
-#else
-    (void)key;
-    (void)data;
-    (void)output;
-    (void)type;
-    return NOXTLS_RETURN_NOT_SUPPORTED;
-#endif
+    noxtls_secure_zero(enc_rks, sizeof(enc_rks));
+    return rc;
 }
 
 /**
- * @brief Decrypt one AES block with Apple Silicon ARMv8 backend.
- * @param key AES key.
- * @param data Input ciphertext block (16 bytes).
- * @param output Output plaintext block (16 bytes).
- * @param type AES key size selector.
- * @return NOXTLS_RETURN_SUCCESS on success, NOXTLS_RETURN_NOT_SUPPORTED when backend is unavailable.
+ * @brief Decrypt one AES block with ARMv8 AES CE backend.
  */
 noxtls_return_t noxtls_aes_accel_apple_decrypt_block(const uint8_t *key,
                                                      const uint8_t *data,
                                                      uint8_t *output,
                                                      noxtls_aes_type_t type)
 {
-#if NOXTLS_FEATURE_AES_ACCEL_APPLE && defined(__APPLE__) && (defined(__aarch64__) || defined(__arm64__)) && defined(__ARM_FEATURE_CRYPTO)
-    uint8x16_t enc_rks[15];
-    uint8x16_t dec_rks[15];
-    uint8x16_t state;
-    int rounds;
-    int round;
+    uint64_t enc_rks[NOXTLS_AES_MAX_KEY_SCHEDULE_WORDS / 2U];
+    uint64_t dec_rks[NOXTLS_AES_MAX_KEY_SCHEDULE_WORDS / 2U];
+    uint8_t rounds = 0U;
     noxtls_return_t rc;
 
-    if(key == NULL || data == NULL || output == NULL) {
+    if ((key == NULL) || (data == NULL) || (output == NULL)) {
         return NOXTLS_RETURN_NULL;
     }
 
-    rc = aes_build_round_keys(key, type, enc_rks, dec_rks, &rounds);
-    if(rc != NOXTLS_RETURN_SUCCESS) {
-        return rc;
+    rc = noxtls_aes_accel_apple_expand_ctx(key, type, enc_rks, dec_rks, &rounds);
+    if (rc == NOXTLS_RETURN_SUCCESS) {
+        noxtls_aes_accel_apple_decrypt_blocks_ctx(dec_rks, rounds, data, output, 1U);
     }
 
-    state = vld1q_u8(data);
-    state = veorq_u8(state, dec_rks[0]);
-    for(round = 1; round < rounds; round++) {
-        state = vaesdq_u8(state, dec_rks[round]);
-        state = vaesimcq_u8(state);
-    }
-    state = vaesdq_u8(state, dec_rks[rounds]);
-    vst1q_u8(output, state);
-
-    return NOXTLS_RETURN_SUCCESS;
-#else
-    (void)key;
-    (void)data;
-    (void)output;
-    (void)type;
-    return NOXTLS_RETURN_NOT_SUPPORTED;
-#endif
+    noxtls_secure_zero(enc_rks, sizeof(enc_rks));
+    noxtls_secure_zero(dec_rks, sizeof(dec_rks));
+    return rc;
 }
+
+#endif /* NOXTLS_FEATURE_AES_ACCEL_APPLE */
+
+/** @} */
