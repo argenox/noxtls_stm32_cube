@@ -373,14 +373,11 @@
                     <file category="sourceC" name="Source/noxtls-lib/certs/noxtls_x509_verify_data.c"/>
                     <file category="sourceC" name="Source/noxtls-lib/certs/noxtls_x509_write.c"/>
                     <file category="sourceC" name="Source/noxtls-lib/certs/oids.c"/>
-                    <file category="sourceC" name="Source/noxtls-lib/common/getopt_win.c"/>
                     <file category="sourceC" name="Source/noxtls-lib/common/noxtls_abi.c"/>
-                    <file category="sourceC" name="Source/noxtls-lib/common/noxtls_cc13xx_crypto.c"/>
                     <file category="sourceC" name="Source/noxtls-lib/common/noxtls_common_api_refs.c"/>
                     <file category="sourceC" name="Source/noxtls-lib/common/noxtls_crypto_provider.c"/>
                     <file category="sourceC" name="Source/noxtls-lib/common/noxtls_ct.c"/>
                     <file category="sourceC" name="Source/noxtls-lib/common/noxtls_debug_printf.c"/>
-                    <file category="sourceC" name="Source/noxtls-lib/common/noxtls_debug_printf_stdio.c"/>
                     <file category="sourceC" name="Source/noxtls-lib/common/noxtls_memory.c"/>
                     <file category="sourceC" name="Source/noxtls-lib/common/noxtls_memory_stdlib.c"/>
                     <file category="sourceC" name="Source/noxtls-lib/common/noxtls_threading.c"/>
@@ -403,13 +400,7 @@
                     <file category="sourceC" name="Source/noxtls-lib/encryption/aead/noxtls_gcm.c"/>
                     <file category="sourceC" name="Source/noxtls-lib/encryption/aead/noxtls_ghash.c"/>
                     <file category="sourceC" name="Source/noxtls-lib/encryption/aes/noxtls_aes.c"/>
-                    <file category="sourceC" name="Source/noxtls-lib/encryption/aes/noxtls_aes_accel_apple.c"/>
-                    <file category="sourceC" name="Source/noxtls-lib/encryption/aes/noxtls_aes_accel_cc13xx_port.c"/>
                     <file category="sourceC" name="Source/noxtls-lib/encryption/aes/noxtls_aes_accel_esp.c"/>
-                    <file category="sourceC" name="Source/noxtls-lib/encryption/aes/noxtls_aes_accel_ni.c"/>
-                    <file category="sourceC" name="Source/noxtls-lib/encryption/aes/noxtls_aes_accel_noxv_port.c"/>
-                    <file category="sourceC" name="Source/noxtls-lib/encryption/aes/noxtls_aes_accel_nrf52_port.c"/>
-                    <file category="sourceC" name="Source/noxtls-lib/encryption/aes/noxtls_aes_accel_stm32_port.c"/>
                     <file category="sourceC" name="Source/noxtls-lib/encryption/aes/noxtls_aes_cbc.c"/>
                     <file category="sourceC" name="Source/noxtls-lib/encryption/aes/noxtls_aes_ccm.c"/>
                     <file category="sourceC" name="Source/noxtls-lib/encryption/aes/noxtls_aes_cfb.c"/>
@@ -461,13 +452,11 @@
                     <file category="sourceC" name="Source/noxtls-lib/mdigest/ripemd160/noxtls_ripemd160.c"/>
                     <file category="sourceC" name="Source/noxtls-lib/mdigest/sha1/noxtls_sha1.c"/>
                     <file category="sourceC" name="Source/noxtls-lib/mdigest/sha256/noxtls_sha256.c"/>
-                    <file category="sourceC" name="Source/noxtls-lib/mdigest/sha256/noxtls_sha256_accel_noxv_port.c"/>
                     <file category="sourceC" name="Source/noxtls-lib/mdigest/sha256/noxtls_sha256_accel_port.c"/>
                     <file category="sourceC" name="Source/noxtls-lib/mdigest/sha256/noxtls_sha256_cortexm7.c"/>
                     <file category="sourceC" name="Source/noxtls-lib/mdigest/sha3/noxtls_sha3.c"/>
                     <file category="sourceC" name="Source/noxtls-lib/mdigest/sha3/noxtls_sp800_185.c"/>
                     <file category="sourceC" name="Source/noxtls-lib/mdigest/sha512/noxtls_sha512.c"/>
-                    <file category="sourceC" name="Source/noxtls-lib/mdigest/sha512/noxtls_sha512_accel_cc13xx_port.c"/>
                     <file category="sourceC" name="Source/noxtls-lib/mdigest/sm3/noxtls_sm3.c"/>
                     <file category="sourceC" name="Source/noxtls-lib/pake/noxtls_ecjpake.c"/>
                     <file category="sourceC" name="Source/noxtls-lib/pake/noxtls_ecjpake_group.c"/>
@@ -483,9 +472,6 @@
                     <file category="sourceC" name="Source/noxtls-lib/pkc/dh/noxtls_ffdhe_params.c"/>
                     <file category="sourceC" name="Source/noxtls-lib/pkc/dsa/noxtls_dsa.c"/>
                     <file category="sourceC" name="Source/noxtls-lib/pkc/ecc/noxtls_ecc.c"/>
-                    <file category="sourceC" name="Source/noxtls-lib/pkc/ecc/noxtls_ecc_accel_cc13xx_port.c"/>
-                    <file category="sourceC" name="Source/noxtls-lib/pkc/ecc/noxtls_ecc_accel_nordic_cc31x.c"/>
-                    <file category="sourceC" name="Source/noxtls-lib/pkc/ecc/noxtls_ecc_accel_noxv_port.c"/>
                     <file category="sourceC" name="Source/noxtls-lib/pkc/ecc/noxtls_ecc_accel_port.c"/>
                     <file category="sourceC" name="Source/noxtls-lib/pkc/ecc/noxtls_ecc_opaque.c"/>
                     <file category="sourceC" name="Source/noxtls-lib/pkc/ecdh/noxtls_ecdh.c"/>
@@ -540,7 +526,6 @@
                     <file category="sourceC" name="Source/noxtls-lib/psa/noxtls_psa_hash_mac.c"/>
                     <file category="sourceC" name="Source/noxtls-lib/psa/noxtls_psa_kdf.c"/>
                     <file category="sourceC" name="Source/noxtls-lib/psa/noxtls_psa_keys.c"/>
-                    <file category="sourceC" name="Source/noxtls-lib/selftest/noxtls_pct.c"/>
                     <file category="sourceC" name="Source/noxtls-lib/selftest/noxtls_selftest.c"/>
                     <file category="sourceC" name="Source/noxtls-lib/selftest/noxtls_selftest_hash.c"/>
                     <file category="sourceC" name="Source/noxtls-lib/selftest/noxtls_selftest_pkc.c"/>
@@ -563,7 +548,6 @@
                     <file category="sourceC" name="Source/noxtls-lib/tls/noxtls_tls_record.c"/>
                     <file category="sourceC" name="Source/noxtls-lib/tls/noxtls_tls_record_limits.c"/>
                     <file category="sourceC" name="Source/noxtls-lib/tls/noxtls_tls_srtp.c"/>
-                    <file category="sourceC" name="Source/noxtls-lib/tls/noxtls_tls_ticket.c"/>
                     <file category="sourceC" name="Source/noxtls-lib/tls/noxtls_tls_unified.c"/>
                     <file category="sourceC" name="Source/noxtls-lib/tls/noxtls_tls10.c"/>
                     <file category="sourceC" name="Source/noxtls-lib/tls/noxtls_tls11.c"/>
@@ -578,66 +562,6 @@
                     <file category="sourceC" name="Source/noxtls-lib/tls/noxtls_tls13_rpk.c"/>
                     <file category="sourceC" name="Source/noxtls-lib/tls/noxtls_tls13_sigverify.c"/>
                     <file category="sourceC" name="Source/noxtls-lib/tls/noxtls_tls13_stapling.c"/>
-                    <file category="sourceC" name="Source/noxtls-lib/vendor/espressif/esp32s31/noxtls_esp32s31_port_aes.c"/>
-                    <file category="sourceC" name="Source/noxtls-lib/vendor/espressif/esp32s31/noxtls_esp32s31_port_ecc.c"/>
-                    <file category="sourceC" name="Source/noxtls-lib/vendor/espressif/esp32s31/noxtls_esp32s31_port_hash.c"/>
-                    <file category="sourceC" name="Source/noxtls-lib/vendor/microchip/atecc608/noxtls_atecc608.c"/>
-                    <file category="sourceC" name="Source/noxtls-lib/vendor/microchip/atecc608/noxtls_atecc608_noxsensor.c"/>
-                    <file category="sourceC" name="Source/noxtls-lib/vendor/microchip/atecc608/noxtls_atecc608_port_drbg.c"/>
-                    <file category="sourceC" name="Source/noxtls-lib/vendor/nordic/cc31x/noxtls_cc31x_dma.c"/>
-                    <file category="sourceC" name="Source/noxtls-lib/vendor/nordic/cc31x/noxtls_cc31x_port_aes.c"/>
-                    <file category="sourceC" name="Source/noxtls-lib/vendor/nordic/cc31x/noxtls_cc31x_port_hash.c"/>
-                    <file category="sourceC" name="Source/noxtls-lib/vendor/nordic/nrf54x/noxtls_nrf54_aead.c"/>
-                    <file category="sourceC" name="Source/noxtls-lib/vendor/nordic/nrf54x/noxtls_nrf54_aes.c"/>
-                    <file category="sourceC" name="Source/noxtls-lib/vendor/nordic/nrf54x/noxtls_nrf54_ba414ep_ucode.c"/>
-                    <file category="sourceC" name="Source/noxtls-lib/vendor/nordic/nrf54x/noxtls_nrf54_cracen.c"/>
-                    <file category="sourceC" name="Source/noxtls-lib/vendor/nordic/nrf54x/noxtls_nrf54_hash.c"/>
-                    <file category="sourceC" name="Source/noxtls-lib/vendor/nordic/nrf54x/noxtls_nrf54_kmu.c"/>
-                    <file category="sourceC" name="Source/noxtls-lib/vendor/nordic/nrf54x/noxtls_nrf54_pke.c"/>
-                    <file category="sourceC" name="Source/noxtls-lib/vendor/nordic/nrf54x/noxtls_nrf54_port_aes.c"/>
-                    <file category="sourceC" name="Source/noxtls-lib/vendor/nordic/nrf54x/noxtls_nrf54_port_bn.c"/>
-                    <file category="sourceC" name="Source/noxtls-lib/vendor/nordic/nrf54x/noxtls_nrf54_port_drbg.c"/>
-                    <file category="sourceC" name="Source/noxtls-lib/vendor/nordic/nrf54x/noxtls_nrf54_port_ecc.c"/>
-                    <file category="sourceC" name="Source/noxtls-lib/vendor/nordic/nrf54x/noxtls_nrf54_port_ed25519.c"/>
-                    <file category="sourceC" name="Source/noxtls-lib/vendor/nordic/nrf54x/noxtls_nrf54_port_hash.c"/>
-                    <file category="sourceC" name="Source/noxtls-lib/vendor/nordic/nrf54x/noxtls_nrf54_port_x25519.c"/>
-                    <file category="sourceC" name="Source/noxtls-lib/vendor/nordic/nrf54x/noxtls_nrf54_rng.c"/>
-                    <file category="sourceC" name="Source/noxtls-lib/vendor/silabs/efr32xg2x/noxtls_efr32_aes_engine.c"/>
-                    <file category="sourceC" name="Source/noxtls-lib/vendor/silabs/efr32xg2x/noxtls_efr32_core.c"/>
-                    <file category="sourceC" name="Source/noxtls-lib/vendor/silabs/efr32xg2x/noxtls_efr32_engine_lock.c"/>
-                    <file category="sourceC" name="Source/noxtls-lib/vendor/silabs/efr32xg2x/noxtls_efr32_port_aes.c"/>
-                    <file category="sourceC" name="Source/noxtls-lib/vendor/silabs/efr32xg2x/noxtls_efr32_port_drbg.c"/>
-                    <file category="sourceC" name="Source/noxtls-lib/vendor/silabs/efr32xg2x/noxtls_efr32_port_ecc.c"/>
-                    <file category="sourceC" name="Source/noxtls-lib/vendor/silabs/efr32xg2x/noxtls_efr32_port_hash.c"/>
-                    <file category="sourceC" name="Source/noxtls-lib/vendor/silabs/efr32xg2x/noxtls_efr32_se_ecc.c"/>
-                    <file category="sourceC" name="Source/noxtls-lib/vendor/silabs/efr32xg2x/noxtls_efr32_se_hash.c"/>
-                    <file category="sourceC" name="Source/noxtls-lib/vendor/silabs/efr32xg2x/noxtls_efr32_se_trng.c"/>
-                    <file category="sourceC" name="Source/noxtls-lib/vendor/silabs/efr32xg2x/noxtls_efr32_selftest.c"/>
-                    <file category="sourceC" name="Source/noxtls-lib/vendor/silabs/efr32xg2x/noxtls_efr32_semailbox.c"/>
-                    <file category="sourceC" name="Source/noxtls-lib/vendor/st/common/noxtls_stm32_accel_dispatch.c"/>
-                    <file category="sourceC" name="Source/noxtls-lib/vendor/st/common/noxtls_stm32_aes_core.c"/>
-                    <file category="sourceC" name="Source/noxtls-lib/vendor/st/common/noxtls_stm32_gcm_core.c"/>
-                    <file category="sourceC" name="Source/noxtls-lib/vendor/st/common/noxtls_stm32_hash_core.c"/>
-                    <file category="sourceC" name="Source/noxtls-lib/vendor/st/common/noxtls_stm32_hash_dispatch.c"/>
-                    <file category="sourceC" name="Source/noxtls-lib/vendor/st/common/noxtls_stm32_u5_aes_core.c"/>
-                    <file category="sourceC" name="Source/noxtls-lib/vendor/st/stm32f2/noxtls_stm32f2_accel.c"/>
-                    <file category="sourceC" name="Source/noxtls-lib/vendor/st/stm32f4/noxtls_stm32f4_accel.c"/>
-                    <file category="sourceC" name="Source/noxtls-lib/vendor/st/stm32f7/noxtls_stm32f7_accel.c"/>
-                    <file category="sourceC" name="Source/noxtls-lib/vendor/st/stm32h7/noxtls_stm32h7_accel.c"/>
-                    <file category="sourceC" name="Source/noxtls-lib/vendor/st/stm32l4/noxtls_stm32l4_accel.c"/>
-                    <file category="sourceC" name="Source/noxtls-lib/vendor/st/stm32u3/noxtls_stm32u3_accel.c"/>
-                    <file category="sourceC" name="Source/noxtls-lib/vendor/st/stm32u5/noxtls_stm32u5_accel.c"/>
-                    <file category="sourceC" name="Source/noxtls-lib/vendor/st/stm32wb/noxtls_stm32wb_accel.c"/>
-                    <file category="sourceC" name="Source/noxtls-lib/vendor/st/stm32wb/noxtls_stm32wb_aead.c"/>
-                    <file category="sourceC" name="Source/noxtls-lib/vendor/st/stm32wb/noxtls_stm32wb_aes.c"/>
-                    <file category="sourceC" name="Source/noxtls-lib/vendor/st/stm32wb/noxtls_stm32wb_bus.c"/>
-                    <file category="sourceC" name="Source/noxtls-lib/vendor/st/stm32wb/noxtls_stm32wb_hsem.c"/>
-                    <file category="sourceC" name="Source/noxtls-lib/vendor/st/stm32wb/noxtls_stm32wb_pka.c"/>
-                    <file category="sourceC" name="Source/noxtls-lib/vendor/st/stm32wb/noxtls_stm32wb_port_aes.c"/>
-                    <file category="sourceC" name="Source/noxtls-lib/vendor/st/stm32wb/noxtls_stm32wb_port_bn.c"/>
-                    <file category="sourceC" name="Source/noxtls-lib/vendor/st/stm32wb/noxtls_stm32wb_port_drbg.c"/>
-                    <file category="sourceC" name="Source/noxtls-lib/vendor/st/stm32wb/noxtls_stm32wb_port_ecc.c"/>
-                    <file category="sourceC" name="Source/noxtls-lib/vendor/st/stm32wb/noxtls_stm32wb_rng.c"/>
                     <file category="sourceC" name="Source/utility/base64.c"/>
                     <file category="sourceC" name="Source/utility/utility.c"/>
                     <file category="header" name="Source/noxtls-lib/pkc/ed25519/noxtls_ed25519_base_data.inc"/>
